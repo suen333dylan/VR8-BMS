@@ -91,7 +91,7 @@ void BmsCan::sendStatusFrame(BmsState& state) {
     if (!state.post_ok) pack_fault_bits |= FAULT_POST_FAILED;
 
     for (uint8_t ic = 0; ic < BmsConfig::TOTAL_IC; ++ic) {
-        if (state.discharge_mask[ic] > 0) pack_balance_ic_mask |= (1 << ic);
+        if ((state.discharge_mask[ic] & state.balance_mask[ic]) > 0) pack_balance_ic_mask |= (1 << ic);
 
         for (uint8_t ntc = 0; ntc < BmsConfig::NTC_PER_IC; ++ntc) {
             const int16_t temp = state.ntc_temperature_deci_c[ic][ntc];
@@ -131,7 +131,7 @@ void BmsCan::sendStatusFrame(BmsState& state) {
 
 void BmsCan::sendBalanceFrame(BmsState& state, uint8_t ic) {
     if (!state.can_ready) return;
-    uint32_t balance_mask = state.discharge_mask[ic] & 0x1FFFFUL;
+    uint32_t balance_mask = (state.discharge_mask[ic] & state.balance_mask[ic]) & 0x1FFFFUL;
     uint8_t  payload[8]   = {0};
 
     payload[0] = static_cast<uint8_t>(balance_mask & 0xFF);
