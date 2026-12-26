@@ -18,20 +18,35 @@ const uint8_t ISO_SPI_PIN      = 10;
 const uint8_t ADC_CONVERSION_MODE = MD_7KHZ_3KHZ;
 const uint8_t ADC_DCP             = DCP_DISABLED;
 
-const uint16_t CELL_OK_MIN_CODE   = 30000;
-const uint16_t CELL_OK_MAX_CODE   = 43500;
-const uint16_t BALANCE_DELTA_CODE = 260;
-const int16_t  TEMP_MAX_DECI_C    = 600;
-const int16_t  TEMP_MIN_DECI_C    = 100;
-const uint32_t REPORT_DELAY_MS    = 1000;
+const uint16_t CELL_OK_MIN_CODE           = 30000;
+const uint16_t CELL_OK_MAX_CODE           = 43500;
+const uint16_t CELL_RECOVERY_HYST_CODE    = 1000;  // 0.10 V 恢復遲滯
+const uint16_t BALANCE_DELTA_CODE         = 260;
+const uint16_t BALANCE_HYSTERESIS_CODE    = 50;    // 5 mV 平衡遲滯
+const uint16_t BALANCE_MIN_MARGIN_CODE    = 2000;  // 僅在 V > CELL_OK_MAX - 0.20 V 時平衡
+const uint16_t BALANCE_MIN_VOLT_CODE      = CELL_OK_MAX_CODE - BALANCE_MIN_MARGIN_CODE;
+const int16_t  TEMP_MAX_DECI_C            = 600;
+const int16_t  TEMP_MIN_DECI_C            = 100;
+const int16_t  TEMP_RECOVERY_HYST_DECI_C  = 30;    // 3.0 °C 恢復遲滯
+const uint32_t REPORT_DELAY_MS            = 1000;
+const uint32_t RECOVERY_DELAY_MS          = 2000;  // 故障恢復穩定確認時間
 
 const uint8_t BALANCE_GROUP           = 1;
 const uint8_t BALANCE_CELLS_PER_GROUP = 1;
 
-const uint32_t POLL_INTERVAL_MS      = 200;
-const uint32_t BALANCE_INTERVAL_MS   = 500;
-const uint32_t CAN_TX_INTERVAL_MS    = 200;
-const uint32_t OPEN_WIRE_INTERVAL_MS = 5000;
+const uint32_t POLL_INTERVAL_MS           = 200;
+const uint32_t POLL_TIMEOUT_MS            = 1500;  // 超過此時間無有效量測視為通訊故障
+const uint32_t BALANCE_INTERVAL_MS        = 500;
+const uint32_t CONFIG_REFRESH_INTERVAL_MS = 10000; // 平衡中每 10 s 刷新一次設定，餵飽 0.5 min DCTO
+const uint32_t CAN_TX_INTERVAL_MS         = 200;
+const uint32_t CAN_RETRY_INIT_INTERVAL_MS = 5000;  // CAN 異常時自動重試初始化間隔
+const uint8_t  CAN_TX_FAIL_THRESHOLD      = 10;    // 連續發送失敗達此門檻觸發 CAN 重置
+const uint32_t SERIAL_REPORT_INTERVAL_MS  = 1000;  // Debug 序列埠報表輸出間隔
+const uint32_t OPEN_WIRE_INTERVAL_MS      = 5000;
+const uint32_t OPEN_WIRE_CONV_WAIT_MS     = 210;   // MD_26HZ_2KHZ 單次轉換等待時間 (~201 ms)
+const uint8_t  OPEN_WIRE_SAMPLES          = 3;     // 上拉 / 下拉各轉換 3 次
+const uint16_t OPEN_WIRE_DELTA_THRESHOLD  = 4000;  // 400 mV 開路判定門檻
+const uint32_t WDT_TIMEOUT_MS             = 2500;  // RA4M1 硬體 Watchdog 逾時 (~2.5 s)
 
 const uint16_t OPEN_WIRE_NONE          = 0xFFFF;
 const bool     OPEN_WIRE_ENABLED       = true;
@@ -57,5 +72,7 @@ enum BmsFaultBits : uint8_t {
     FAULT_UNDER_TEMP   = 0x02,
     FAULT_OVER_TEMP    = 0x04,
     FAULT_CELL_VOLTAGE = 0x08,
-    FAULT_OPEN_WIRE    = 0x10
+    FAULT_OPEN_WIRE    = 0x10,
+    FAULT_COMM_ERROR   = 0x20,
+    FAULT_POST_FAILED  = 0x40
 };
