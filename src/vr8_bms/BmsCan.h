@@ -4,12 +4,13 @@
 class BmsCan {
   public:
     static bool initialize();
-    static void sendAllCan(const BmsState& state);
+    static void maintainConnection(BmsState& state);
+    static void sendStatusFrame(BmsState& state);
+    static void sendAllCan(BmsState& state);
 
   private:
-    static bool sendCanFrame(uint16_t id, const uint8_t* data, uint8_t length);
-    static void sendCellFrames(const BmsState& state, uint8_t ic);
-    static void sendTemperatureFrame(const BmsState& state, uint8_t ic);
-    static void sendStatusFrame(const BmsState& state);
-    static void sendBalanceFrame(const BmsState& state, uint8_t ic);
+    static bool sendCanFrame(BmsState& state, uint16_t id, const uint8_t* data, uint8_t length);
+    static void sendCellFrames(BmsState& state, uint8_t ic);
+    static void sendTemperatureFrame(BmsState& state, uint8_t ic);
+    static void sendBalanceFrame(BmsState& state, uint8_t ic);
 };
