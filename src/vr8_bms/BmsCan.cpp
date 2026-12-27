@@ -10,10 +10,10 @@ bool BmsCan::initialize() {
         can_bus.setMode(MCP_NORMAL);
         return true;
     }
-#ifndef BMS_PRODUCTION
-    Serial.print(F("Error initializing CAN bus with error code:"));
-    Serial.println(result);
-#endif
+    if (Serial) {
+        Serial.print(F("Error initializing CAN bus with error code:"));
+        Serial.println(result);
+    }
     return false;
 }
 

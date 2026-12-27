@@ -62,6 +62,8 @@ struct BmsState {
     bool     recovery_timer_active;
     uint32_t first_ok_state_ms;
 
+    bool     serial_connected;
+    bool     serial_log_enabled;
     bool     detail_mode;
 
     BmsState() : can_ready(false),
@@ -82,6 +84,8 @@ struct BmsState {
                  first_error_state_ms(0),
                  recovery_timer_active(false),
                  first_ok_state_ms(0),
+                 serial_connected(false),
+                 serial_log_enabled(true),
                  detail_mode(false) {
         for (uint8_t i = 0; i < BmsConfig::TOTAL_IC; ++i) {
             discharge_mask[i]    = 0;

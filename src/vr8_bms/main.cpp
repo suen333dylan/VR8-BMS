@@ -7,12 +7,12 @@
  * 執行流程：
  *   setup() -> 初始化 GPIO / SPI / LTC6813 / 開機自檢 (POST) / CAN / 硬體 Watchdog
  *   loop()  -> 餵狗並依非阻塞排程執行下列功能區塊：
- *     [1] 序列埠指令      (僅 Debug 建置；'d' 切換詳細模式)
- *     [2] 電池量測輪詢    (POLL_INTERVAL_MS)
- *     [3] 開路診斷狀態機  (OPEN_WIRE_INTERVAL_MS，非阻塞)
- *     [4] 故障判定與平衡  (BALANCE_INTERVAL_MS + 遲滯恢復)
- *     [5] CAN 狀態回報    (CAN_TX_INTERVAL_MS，故障邊緣立即補發一次 Status)
- *     [6] 序列埠診斷報表  (僅 Debug 建置；SERIAL_REPORT_INTERVAL_MS)
+ *     [1] USB Serial 偵測與指令（未連線時零開銷；連線後自動輸出並支援 l/d/i）
+ *     [2] 電池量測輪詢         (POLL_INTERVAL_MS)
+ *     [3] 開路診斷狀態機       (OPEN_WIRE_INTERVAL_MS，非阻塞)
+ *     [4] 故障判定與平衡       (BALANCE_INTERVAL_MS + 遲滯恢復)
+ *     [5] CAN 狀態回報         (CAN_TX_INTERVAL_MS，故障邊緣立即補發一次 Status)
+ *     [6] 序列埠診斷報表       (僅在 USB Serial 已連線且未暫停時輸出)
  */
 
 #include <Arduino.h>
@@ -35,20 +35,21 @@ uint32_t last_poll_ms          = 0; // [2] 量測輪詢
 uint32_t last_balance_ms       = 0; // [4] 平衡控制
 uint32_t last_can_tx_ms        = 0; // [5] CAN 發送
 uint32_t last_open_wire_ms     = 0; // [3] 開路診斷
-uint32_t last_serial_report_ms = 0; // [6] Debug 報表
+uint32_t last_serial_report_ms = 0; // [6] 序列埠報表
 
-#ifndef BMS_PRODUCTION
 //---------------------------------------------------------------------------
-// 啟動摘要：將 BmsConfig 內的關鍵門檻換算成人類可讀單位後輸出，
-// 方便現場比對實際設定是否符合預期。
+// 啟動摘要與按鍵說明：於 USB Serial 連上時或按下 'i' 時輸出，
+// 方便現場直接插線比對設定與狀態，不需重刷韌體。
 //---------------------------------------------------------------------------
 void printStartupSummary() {
+    if (!Serial) return;
     Serial.println(F("========================================="));
     Serial.println(F("          VR8-BMS Startup Summary        "));
     Serial.println(F("========================================="));
-    Serial.print(F(" - Build Mode:               DEBUG\n"));
     Serial.print(F(" - POST Self-Test:           "));
     Serial.println(bmsState.post_ok ? F("PASS") : F("FAIL"));
+    Serial.print(F(" - CAN Status:               "));
+    Serial.println(bmsState.can_ready ? F("OK") : F("FAIL"));
     Serial.print(F(" - Total ICs:                "));
     Serial.println(BmsConfig::TOTAL_IC);
     Serial.print(F(" - Active Cells per IC:      "));
@@ -85,13 +86,17 @@ void printStartupSummary() {
         Serial.print(F("   * Blocks BMS_OK:          "));
         Serial.println(BmsConfig::OPEN_WIRE_BLOCKS_BMS_OK ? F("YES") : F("NO"));
     }
+    Serial.println(F("-----------------------------------------"));
+    Serial.println(F(" Serial Commands:"));
+    Serial.println(F("   [l] Pause / Resume periodic report"));
+    Serial.println(F("   [d] Toggle detailed cell voltages"));
+    Serial.println(F("   [i] Print this summary & key help"));
     Serial.println(F("=========================================\n"));
 }
-#endif
 
 //---------------------------------------------------------------------------
 // setup()：硬體初始化
-//   1. （Debug 模式）序列埠 115200
+//   1. 啟動 USB CDC Serial（非阻塞；未插電腦不輸出）
 //   2. 先將 BMS_OK 設為非 OK（尚未完成自我檢查前的安全狀態）
 //   3. 設定 SPI 隔離、CAN CS、蜂鳴器、放電致能腳位
 //   4. 初始化 LTC6813 並執行開機自檢（POST：暫存器回讀 + Cell ADC 自檢）
@@ -99,10 +104,7 @@ void printStartupSummary() {
 //   6. 啟動硬體 Watchdog Timer
 //---------------------------------------------------------------------------
 void setup() {
-#ifndef BMS_PRODUCTION
     Serial.begin(115200);
-    Serial.println(F("Initializing VR8-BMS..."));
-#endif
 
     // 安全優先：在任何量測與自檢完成前，BMS_OK 一律維持非 OK
     pinMode(BmsConfig::BMS_OK_PIN, OUTPUT);
@@ -134,15 +136,6 @@ void setup() {
     // === CAN 初始化；失敗僅記錄旗標，後續於 loop 週期性重試 ===
     bmsState.can_ready         = BmsCan::initialize();
     bmsState.last_can_retry_ms = millis();
-#ifndef BMS_PRODUCTION
-    if (!bmsState.post_ok) {
-        Serial.println(F("LTC6813 POST self-test FAILED!"));
-    }
-    if (!bmsState.can_ready) {
-        Serial.println(F("MCP2515 init failed"));
-    }
-    printStartupSummary();
-#endif
 
     // === 啟動硬體 Watchdog：MCU 當機或 SPI 死鎖時自動 Reset 並拉低 BMS_OK ===
     WDT.begin(BmsConfig::WDT_TIMEOUT_MS);
@@ -154,17 +147,35 @@ void setup() {
 void loop() {
     WDT.refresh();
 
-#ifndef BMS_PRODUCTION
-    // === [1] 序列埠指令：'d' 切換詳細報告模式 ===
-    if (Serial.available()) {
-        char c = Serial.read();
+    // === [1] USB Serial 連線偵測與互動指令（未連線時零開銷） ===
+    const bool serial_now = static_cast<bool>(Serial);
+    if (serial_now && !bmsState.serial_connected) {
+        // 剛打開 Serial Monitor：自動啟用報表並印出摘要與按鍵說明
+        bmsState.serial_connected   = true;
+        bmsState.serial_log_enabled = true;
+        last_serial_report_ms       = 0;
+        printStartupSummary();
+    } else if (!serial_now && bmsState.serial_connected) {
+        // USB 拔除或關閉終端機：停止輸出並重置顯示狀態
+        bmsState.serial_connected   = false;
+        bmsState.serial_log_enabled = true;
+        bmsState.detail_mode        = false;
+    }
+
+    if (bmsState.serial_connected && Serial.available()) {
+        const char c = static_cast<char>(Serial.read());
         if (c == 'd' || c == 'D') {
             bmsState.detail_mode = !bmsState.detail_mode;
             Serial.print(F("\n>>> Detail Mode: "));
             Serial.println(bmsState.detail_mode ? F("ON <<<") : F("OFF <<<"));
+        } else if (c == 'l' || c == 'L') {
+            bmsState.serial_log_enabled = !bmsState.serial_log_enabled;
+            Serial.print(F("\n>>> Periodic Log: "));
+            Serial.println(bmsState.serial_log_enabled ? F("RESUMED <<<") : F("PAUSED <<<"));
+        } else if (c == 'i' || c == 'I') {
+            printStartupSummary();
         }
     }
-#endif
 
     const uint32_t now = millis();
 
@@ -180,12 +191,12 @@ void loop() {
             bmsState.poll_fail_count++;
             BmsLogic::clearDischargeRequests(bmsState);
             LtcController::writeConfiguration(bmsState);
-#ifndef BMS_PRODUCTION
-            Serial.print(F("Polling failed: cells="));
-            Serial.print(cells_ok ? F("OK") : F("ERR"));
-            Serial.print(F(", aux="));
-            Serial.println(aux_ok ? F("OK") : F("ERR"));
-#endif
+            if (bmsState.serial_connected && bmsState.serial_log_enabled) {
+                Serial.print(F("Polling failed: cells="));
+                Serial.print(cells_ok ? F("OK") : F("ERR"));
+                Serial.print(F(", aux="));
+                Serial.println(aux_ok ? F("OK") : F("ERR"));
+            }
         } else {
             // 量測成功：更新通訊狀態、溫度與放電需求
             bmsState.comm_ok            = true;
@@ -243,11 +254,9 @@ void loop() {
         }
     }
 
-#ifndef BMS_PRODUCTION
-    // === [6] Debug 序列埠報表（與 CAN 解耦，避免高頻輸出阻塞主迴圈） ===
-    if (last_serial_report_ms == 0 || now - last_serial_report_ms >= BmsConfig::SERIAL_REPORT_INTERVAL_MS) {
+    // === [6] 序列埠診斷報表（僅在 USB Serial 已連線且未暫停時輸出） ===
+    if (bmsState.serial_connected && bmsState.serial_log_enabled && (last_serial_report_ms == 0 || now - last_serial_report_ms >= BmsConfig::SERIAL_REPORT_INTERVAL_MS)) {
         last_serial_report_ms = now;
         BmsLogic::printCycleReport(bmsState);
     }
-#endif
 }

@@ -198,10 +198,7 @@ void BmsLogic::printOpenWireStatus(const BmsState& state, uint8_t ic) {
 }
 
 void BmsLogic::printCycleReport(const BmsState& state) {
-#ifdef BMS_PRODUCTION
-    (void)state;
-    return;
-#else
+    if (!Serial) return;
     Serial.println(F("\n================================================================================"));
     Serial.print(F(" BMS Uptime: "));
     Serial.print(millis() / 1000);
@@ -416,6 +413,5 @@ void BmsLogic::printCycleReport(const BmsState& state) {
         }
         Serial.println(F("Note: '*' indicates cell is actively balancing."));
     }
-    Serial.println();
-#endif
+    Serial.println(F("Keys: [l] Pause/Resume Log | [d] Detail Mode | [i] Startup Summary\n"));
 }
