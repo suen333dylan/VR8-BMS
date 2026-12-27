@@ -2,79 +2,41 @@
 
 [English](README.md) | 繁體中文
 
-VR8-BMS 是一套基於 Arduino Uno R4 Minima 與 LTC6813 的電池管理系統 (Battery Management System) 韌體，專為高壓多串電池模組設計。本系統透過 isoSPI 協定串接多顆 LTC6813 晶片，並透過 MCP2515 模組將電池狀態與警報資訊輸出至 CAN Bus。
-
-## 核心功能
-
-* **多串電池監控**：支援串接 6 顆 LTC6813 (共 102 串電池)。
-* **溫度監控**：每顆 IC 支援 4 組 NTC 溫度感測器，確保電池包溫度在安全範圍內。
-* **電壓均衡 (Balancing)**：具備被動均衡功能，可自動將電壓過高的電池放電。
-* **斷線偵測 (Open Wire Detection)**：定期檢查電池採樣線是否鬆脫或斷裂。
-* **硬體保護訊號**：透過獨立腳位輸出 `BMS_OK` 與蜂鳴器警告訊號。
-* **CAN Bus 輸出**：支援標準與擴展 CAN 幀，搭配 `vr8_bms.dbc` 檔案可輕鬆整合至整車通訊網路。
-* **詳細診斷模式 (Detail Mode)**：可透過序列埠 (Serial) 進行即時監控與除錯。
+VR8-BMS 是一套基於 **Arduino Uno R4 Minima** 與 **LTC6813-1** 的高壓多串電池管理系統 (BMS) 韌體，透過 isoSPI 串接多片採樣板監控電池電壓與溫度，並透過 MCP2515 輸出 CAN Bus 狀態與硬體保護訊號。
 
 ## 硬體架構
 
-* **主控板 (MCU)**: Arduino Uno R4 Minima (Renesas RA4M1)
-* **電池監控 IC**: Analog Devices LTC6813-1 (最多支援 18 串，本專案設定為 17 串有效通道)
-* **CAN 通訊模組**: MCP2515 (SPI)
-* **通訊隔離**: isoSPI
+* **主控板**：Arduino Uno R4 Minima (Renesas RA4M1)
+* **通訊轉接板**：Analog Devices **DC2617A**（isoSPI + MCP2515 CAN，共用硬體 SPI）
+* **電池採樣從板**：6 × Analog Devices **DC2350B**（LTC6813-1，每片 17 串有效電芯 + 4 顆 NTC，總計 **102S / 24 NTC**）
 
-### 腳位定義 (Pin Configuration)
+## 核心特色
 
-主要腳位設定位於 `src/BmsConfig.h`，預設配置如下：
+* **開機自檢與硬體防護**：具備開機 POST（暫存器回讀 + ADC 自檢）、RA4M1 硬體 Watchdog（2.5 s）與 LTC6813 放電逾時保護（DCTO 0.5 min）。
+* **遲滯復歸與外部鎖存配合**：`BMS_OK` 採遲滯自動復歸誠實回報狀態，由外部硬體 Latch 負責鎖存斷開繼電器（斷開低壓電重開復歸）。
+* **非阻塞排程**：開路診斷採非阻塞狀態機，不中斷保護輪詢與 CAN 傳輸。
+* **高壓區被動平衡**：僅在允許放電且電芯電壓 `> 4.15 V`、壓差達標時啟用平衡（含遲滯）。
+* **CAN Bus 與自動重連**：500 kbps 29-bit 擴展幀（附標準 `vr8_bms.dbc`），故障邊緣立即補發狀態幀，發送異常自動重試初始化。
+* **USB Serial 即插即看**：透過原生 USB CDC 自動偵測電腦連線，未插線零開銷；現場插線開啟 Serial Monitor 即自動輸出摘要與每秒報表，不需重刷韌體。
 
-* **SPI (預設)**: MISO, MOSI, SCK
-* **MCP2515 CS**: `Pin 9`
-* **LTC6813 isoSPI CS**: `Pin 10`
-* **BMS OK 輸出**: `Pin 5` (正常時輸出 HIGH，異常時轉為 LOW)
-* **蜂鳴器 (BEEP)**: `Pin 4`
-* **放電啟用 (Discharge Enable)**: `Pin 7` (外部開關或邏輯控制是否允許進行均衡放電)
+## 快速編譯與燒錄
 
-## 開發環境與依賴
+1. 安裝 [VS Code](https://code.visualstudio.com/) 與 **PlatformIO IDE** 擴充套件。
+2. 開啟本專案資料夾（預設環境為 `vr8_bms`）。
+3. 點擊 **Build (✓)** 編譯，接上 Arduino Uno R4 Minima 後點擊 **Upload (→)** 燒錄。
 
-本專案使用 [PlatformIO](https://platformio.org/) 進行開發與環境管理。
+## 現場除錯（USB Serial）
 
-**依賴函式庫與參考專案 (Dependencies & References):**
-* `coryjfowler/mcp_can@^1.5.1` (用於 MCP2515 CAN 模組)
-* 內建或自定義的 LTC681x/LTC6813 驅動，該部分實作參考自 **[ADI 官方 Linduino 開源專案 (DC2350AB)](https://github.com/analogdevicesinc/Linduino/blob/master/LTSketchbook/Part%20Number/6000/6813/DC2350AB/DC2350AB.ino)**。
+插上 USB 並以 `115200` baud 開啟 Serial Monitor，系統會自動印出啟動摘要與每秒狀態表（拔掉自動停止）：
 
-## 如何編譯與上傳
+* `l`：暫停／恢復每秒週期報表
+* `d`：切換詳細模式（顯示每顆電芯電壓與 `*` 平衡狀態）
+* `i`：重新印出啟動摘要與按鍵說明
 
-1. 安裝 [Visual Studio Code](https://code.visualstudio.com/) 並安裝 **PlatformIO IDE** 擴充套件。
-2. 將本專案資料夾用 VS Code 打開。
-3. PlatformIO 會自動下載工具鏈與相依函式庫。
-4. 點擊下方狀態列的 **Build (✓)** 編譯專案。
-5. 連接 Arduino Uno R4 Minima 後，點擊 **Upload (→)** 將韌體燒錄至板子上。
+## 子模組詳細文件
 
-## 監控與除錯 (Serial Monitor)
-
-本系統支援透過序列埠 (鮑率: `115200`) 進行即時除錯與狀態監控。
-
-在終端機中，您會看到如「啟動摘要 (Startup Summary) 」與定期的「系統狀態報告 (Cycle Report)」。
-
-**進入詳細模式 (Detail Mode):**
-* 在序列埠監控視窗中，輸入字母 `d` 或 `D` 並送出。
-* 系統將切換至詳細模式，表格化列出**每一顆電池的電壓**、**正在進行均衡放電的電池（標記為 `*`）**以及**每個 NTC 感測器的溫度**。
-* 再次輸入 `d` 即可關閉詳細模式。
-
-## CAN Bus 通訊
-
-CAN Bus 通訊相關的 ID 與資料解析，請參考專案根目錄下的 `vr8_bms.dbc` 檔案。
-
-預設的 CAN 訊息基底 (Base ID) 為十六進位：
-* **Cell Voltages**: `0x1100` 起
-* **Temperatures**: `0x1200` 起
-* **System Status**: `0x1300` (包含 BMS OK、錯誤碼、最高/最低電壓與溫度等)
-* **Balance Status**: `0x1400` 起
-
-這些 ID 皆定義為擴展幀 (Extended Frame)，傳送頻率預設為 `200ms`。
-
-## Charger VCU (充電控制單元)
-
-本專案同時包含了 Charger VCU 的韌體（用於與車載充電器 OBC 通訊及控制充電），設定為 `env:charger_vcu`。
-關於 Charger VCU 的使用與編譯說明，請參考 [Charger VCU 使用說明](src/charger_vcu/README_zh-TW.md)。
+* **VR8-BMS 完整技術手冊**（腳位、保護門檻、CAN Fault Bits 對照表、故障排查）：[src/vr8_bms/README_zh-TW.md](src/vr8_bms/README_zh-TW.md)
+* **Charger VCU（充電控制單元，`env:charger_vcu`）**：[src/charger_vcu/README_zh-TW.md](src/charger_vcu/README_zh-TW.md)
 
 ---
 *Developed for the VR8 Project.*
