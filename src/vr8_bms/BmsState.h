@@ -1,6 +1,7 @@
 #pragma once
 #include <Arduino.h>
 #include "BmsConfig.h"
+#include "BmsSocCore.h"
 #include "LTC681x.h"
 
 enum class OpenWirePhase : uint8_t {
@@ -66,6 +67,12 @@ struct BmsState {
     bool     serial_log_enabled;
     bool     detail_mode;
 
+    SocEstimatorState soc;
+    bool              soc_input_active;
+    char              soc_input_buf[4];
+    uint8_t           soc_input_len;
+    uint32_t          soc_input_start_ms;
+
     BmsState() : can_ready(false),
                  can_tx_fail_count(0),
                  last_can_retry_ms(0),
@@ -86,7 +93,12 @@ struct BmsState {
                  first_ok_state_ms(0),
                  serial_connected(false),
                  serial_log_enabled(true),
-                 detail_mode(false) {
+                 detail_mode(false),
+                 soc(),
+                 soc_input_active(false),
+                 soc_input_buf{0, 0, 0, 0},
+                 soc_input_len(0),
+                 soc_input_start_ms(0) {
         for (uint8_t i = 0; i < BmsConfig::TOTAL_IC; ++i) {
             discharge_mask[i]    = 0;
             balance_mask[i]      = 0;

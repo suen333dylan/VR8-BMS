@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include "LTC681x.h"
 #include "LTC6813.h"
+#include "BmsSocCore.h"
 
 namespace BmsConfig {
 const uint8_t TOTAL_IC            = 6;
@@ -61,9 +62,47 @@ const float NTC_T0_KELVIN   = 298.15f;
 const uint16_t CAN_ID_CELL_BASE    = 0x1100;
 const uint16_t CAN_ID_TEMP_BASE    = 0x1200;
 const uint16_t CAN_ID_STATUS_BASE  = 0x1300;
+const uint16_t CAN_ID_SOC          = 0x1301U;
 const uint16_t CAN_ID_BALANCE_BASE = 0x1400;
+const uint16_t CAN_ID_IVT_CURRENT  = 0x0521U;
+const uint16_t CAN_ID_IVT_AS       = 0x0527U;
+const uint8_t  CAN_RX_MAX_FRAMES_PER_LOOP = 8U;
+
+const uint32_t SOC_NOMINAL_CAPACITY_AS         = 66600UL;  // 18.5 Ah * 3600
+const bool     IVT_DISCHARGE_POSITIVE          = true;
+const uint32_t IVT_TIMEOUT_MS                  = 2000UL;
+const uint16_t SOC_FULL_CELL_CODE              = 43300U;   // 4.33 V，對齊 Grepow 4.35 V 滿充留餘裕；若常態停在 charger_vcu 420 V (≈4.12 V/cell) 可改為 41000
+const int32_t  SOC_FULL_CURRENT_MA             = 500L;
+const uint32_t SOC_FULL_HOLD_MS                = 10000UL;
+const uint16_t SOC_EMPTY_CELL_CODE             = 30500U;
+const int32_t  SOC_EMPTY_MAX_CURRENT_MA        = 5000L;
+const uint32_t SOC_EMPTY_HOLD_MS               = 3000UL;
+const uint16_t SOC_LOW_WARN_CENTIPERCENT       = 1500U;
+const int32_t  SOC_FLASH_DELTA_AS_X10          = 3330L;    // 333.0 As ≈ 0.5%
+const uint32_t SOC_FLASH_MIN_INTERVAL_MS       = 5000UL;
+const uint32_t SOC_FLASH_PERIODIC_MS           = 30000UL;
+const int32_t  SOC_FLASH_PERIODIC_MIN_DELTA_AS_X10 = 100L; // 10.0 As
 
 const uint8_t NTC_AUX_INDEX[4] = {0, 1, 6, 7};
+
+inline SocConfig makeSocConfig() {
+    SocConfig cfg{};
+    cfg.nominal_capacity_as             = SOC_NOMINAL_CAPACITY_AS;
+    cfg.ivt_discharge_positive          = IVT_DISCHARGE_POSITIVE;
+    cfg.ivt_timeout_ms                  = IVT_TIMEOUT_MS;
+    cfg.full_cell_code                  = SOC_FULL_CELL_CODE;
+    cfg.full_current_ma                 = SOC_FULL_CURRENT_MA;
+    cfg.full_hold_ms                    = SOC_FULL_HOLD_MS;
+    cfg.empty_cell_code                 = SOC_EMPTY_CELL_CODE;
+    cfg.empty_max_current_ma            = SOC_EMPTY_MAX_CURRENT_MA;
+    cfg.empty_hold_ms                   = SOC_EMPTY_HOLD_MS;
+    cfg.low_warn_centipercent           = SOC_LOW_WARN_CENTIPERCENT;
+    cfg.flash_delta_as_x10              = SOC_FLASH_DELTA_AS_X10;
+    cfg.flash_min_interval_ms           = SOC_FLASH_MIN_INTERVAL_MS;
+    cfg.flash_periodic_ms               = SOC_FLASH_PERIODIC_MS;
+    cfg.flash_periodic_min_delta_as_x10 = SOC_FLASH_PERIODIC_MIN_DELTA_AS_X10;
+    return cfg;
+}
 } // namespace BmsConfig
 
 enum BmsFaultBits : uint8_t {
