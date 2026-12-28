@@ -28,7 +28,7 @@ bool BmsSocStorage::load(SocEstimatorState& state, const SocConfig& cfg) {
 
 bool BmsSocStorage::save(SocEstimatorState& state, const SocConfig& cfg, uint32_t now_ms) {
     const size_t next_slot =
-        (state.has_saved_once || (state.flash_seq > 0U))
+        (state.has_saved_once || state.has_attempted_save || (state.flash_seq > 0U))
             ? BmsSocStorageCore::nextRingSlot(state.flash_slot, BmsSocStorageCore::SLOT_COUNT)
             : 0U;
     const uint32_t       next_seq = state.flash_seq + 1U;
@@ -43,11 +43,13 @@ bool BmsSocStorage::save(SocEstimatorState& state, const SocConfig& cfg, uint32_
     EEPROM.get(static_cast<int>(next_slot * BmsSocStorageCore::SLOT_STRIDE_BYTES), verify);
 
     if (BmsSocStorageCore::isValidRecord(verify) && (verify.seq == next_seq) &&
-        (verify.remaining_as_x10 == rec.remaining_as_x10)) {
+        (verify.remaining_as_x10 == rec.remaining_as_x10) &&
+        (verify.nominal_as == rec.nominal_as) && (verify.flags == rec.flags)) {
         state.flash_slot             = static_cast<uint8_t>(next_slot);
         state.flash_seq              = next_seq;
         state.last_saved_as_x10      = state.remaining_as_x10;
         state.last_save_ms           = now_ms;
+        state.has_attempted_save     = true;
         state.has_saved_once         = true;
         state.flash_ok               = true;
         state.save_pending           = false;
@@ -55,9 +57,13 @@ bool BmsSocStorage::save(SocEstimatorState& state, const SocConfig& cfg, uint32_
         return true;
     }
 
+    if (state.flash_seq == 0U) {
+        state.flash_slot = static_cast<uint8_t>(next_slot);
+    }
+    state.has_attempted_save     = true;
     state.flash_ok               = false;
     state.last_save_ms           = now_ms;
-    state.save_pending           = false;
+    state.save_pending           = true;
     state.immediate_save_pending = false;
     return false;
 }

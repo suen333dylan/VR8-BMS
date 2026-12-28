@@ -14,15 +14,17 @@ bool BmsCan::initialize() {
         return false;
     }
 
-    const bool filter_ok =
+    const uint32_t filt_ivt_cur = static_cast<uint32_t>(BmsConfig::CAN_ID_IVT_CURRENT) << 16;
+    const uint32_t filt_ivt_as  = static_cast<uint32_t>(BmsConfig::CAN_ID_IVT_AS) << 16;
+    const bool     filter_ok    =
         (can_bus.init_Mask(0, 0, 0x07FF0000UL) == MCP2515_OK) &&
         (can_bus.init_Mask(1, 0, 0x07FF0000UL) == MCP2515_OK) &&
-        (can_bus.init_Filt(0, 0, 0x05210000UL) == MCP2515_OK) &&
-        (can_bus.init_Filt(1, 0, 0x05270000UL) == MCP2515_OK) &&
-        (can_bus.init_Filt(2, 0, 0x05210000UL) == MCP2515_OK) &&
-        (can_bus.init_Filt(3, 0, 0x05270000UL) == MCP2515_OK) &&
-        (can_bus.init_Filt(4, 0, 0x05270000UL) == MCP2515_OK) &&
-        (can_bus.init_Filt(5, 0, 0x05270000UL) == MCP2515_OK);
+        (can_bus.init_Filt(0, 0, filt_ivt_cur) == MCP2515_OK) &&
+        (can_bus.init_Filt(1, 0, filt_ivt_as) == MCP2515_OK) &&
+        (can_bus.init_Filt(2, 0, filt_ivt_cur) == MCP2515_OK) &&
+        (can_bus.init_Filt(3, 0, filt_ivt_as) == MCP2515_OK) &&
+        (can_bus.init_Filt(4, 0, filt_ivt_as) == MCP2515_OK) &&
+        (can_bus.init_Filt(5, 0, filt_ivt_as) == MCP2515_OK);
 
     if (!filter_ok) {
         if (Serial) {

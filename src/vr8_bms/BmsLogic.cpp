@@ -240,14 +240,18 @@ void BmsLogic::printCycleReport(const BmsState& state) {
     }
     if (state.soc.ivt_fault) {
         Serial.print(F(" (FAULT)"));
-    } else if (state.soc.ivt_as_online || state.soc.ivt_current_online) {
+    } else if (state.soc.ivt_as_online && state.soc.ivt_current_online) {
         Serial.print(F(" (OK)"));
+    } else if (!state.soc.ivt_as_online && state.soc.ivt_current_online) {
+        Serial.print(F(" (NO_AS)"));
+    } else if (state.soc.ivt_as_online && !state.soc.ivt_current_online) {
+        Serial.print(F(" (NO_I)"));
     } else {
         Serial.print(F(" (OFFLINE)"));
     }
     Serial.print(F(" | Flash: #"));
     Serial.print(state.soc.flash_seq);
-    if (!state.soc.flash_ok && state.soc.last_save_ms > 0U) {
+    if (!state.soc.flash_ok && state.soc.has_attempted_save) {
         Serial.print(F(" ERR"));
     }
     Serial.println(F("\n------------------------------------------------------------------------------------------"));

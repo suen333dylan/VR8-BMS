@@ -7,6 +7,8 @@ const uint32_t IVT_CAN_ID_AS      = 0x527U;
 const uint8_t  IVT_MUX_CURRENT    = 0x00U;
 const uint8_t  IVT_MUX_AS         = 0x06U;
 
+const uint8_t IVT_FATAL_FAULT_MASK =
+    IVT_FLAG_OUT_OF_RANGE | IVT_FLAG_SYSTEM_ERROR;
 const uint8_t IVT_ANY_FAULT_MASK =
     IVT_FLAG_OCS | IVT_FLAG_OUT_OF_RANGE | IVT_FLAG_ANY_ERROR | IVT_FLAG_SYSTEM_ERROR;
 
@@ -130,28 +132,29 @@ void restoreFromSaved(SocEstimatorState& state, const SocConfig& cfg,
 
 void applyIvtAsFrame(SocEstimatorState& state, const SocConfig& cfg, int32_t raw_as,
                      uint8_t status_flags, uint32_t now_ms) {
-    const uint32_t elapsed_ms = static_cast<uint32_t>(now_ms - state.last_ivt_as_ms);
-    state.ivt_as_online       = true;
-    state.last_ivt_as_ms      = now_ms;
+    state.ivt_as_online  = true;
+    state.last_ivt_as_ms = now_ms;
+    state.ivt_as_fault   = ((status_flags & IVT_ANY_FAULT_MASK) != 0U);
+    state.ivt_fault      = state.ivt_as_fault || state.ivt_current_fault;
 
-    if ((status_flags & IVT_ANY_FAULT_MASK) != 0U) {
-        state.ivt_fault = true;
+    if ((status_flags & IVT_FATAL_FAULT_MASK) != 0U) {
         return;
     }
-    state.ivt_fault = false;
 
     if (!state.has_ivt_as_baseline) {
-        state.last_ivt_as         = raw_as;
-        state.has_ivt_as_baseline = true;
+        state.last_ivt_as          = raw_as;
+        state.last_ivt_as_valid_ms = now_ms;
+        state.has_ivt_as_baseline  = true;
         return;
     }
 
-    const int64_t delta_as      = static_cast<int64_t>(raw_as) - static_cast<int64_t>(state.last_ivt_as);
-    const int64_t max_plausible = 50 + (static_cast<int64_t>(elapsed_ms) * 700) / 1000;
-    const bool zero_reset =
-        (abs64(state.last_ivt_as) > 50) && (abs64(raw_as) <= 10) && (elapsed_ms < 5000U);
+    const uint32_t elapsed_ms    = static_cast<uint32_t>(now_ms - state.last_ivt_as_valid_ms);
+    const int64_t  delta_as      = static_cast<int64_t>(raw_as) - static_cast<int64_t>(state.last_ivt_as);
+    const int64_t  max_plausible = 50 + (static_cast<int64_t>(elapsed_ms) * 700) / 1000;
+    const bool     zero_reset    = (abs64(state.last_ivt_as) > 50) && (abs64(raw_as) <= 10);
 
-    state.last_ivt_as = raw_as;
+    state.last_ivt_as          = raw_as;
+    state.last_ivt_as_valid_ms = now_ms;
 
     if (zero_reset || (abs64(delta_as) > max_plausible)) {
         ++state.ivt_reset_count;
@@ -171,12 +174,12 @@ void applyIvtCurrentFrame(SocEstimatorState& state, const SocConfig& cfg, int32_
                           uint8_t status_flags, uint32_t now_ms) {
     state.ivt_current_online  = true;
     state.last_ivt_current_ms = now_ms;
+    state.ivt_current_fault   = ((status_flags & IVT_ANY_FAULT_MASK) != 0U);
+    state.ivt_fault           = state.ivt_as_fault || state.ivt_current_fault;
 
-    if ((status_flags & IVT_ANY_FAULT_MASK) != 0U) {
-        state.ivt_fault = true;
+    if ((status_flags & IVT_FATAL_FAULT_MASK) != 0U) {
         return;
     }
-    state.ivt_fault = false;
 
     if (cfg.ivt_discharge_positive) {
         state.pack_current_ma = raw_ma;
@@ -191,11 +194,14 @@ void update(SocEstimatorState& state, const SocConfig& cfg, bool cells_valid,
     if (state.ivt_as_online && (cfg.ivt_timeout_ms > 0U) &&
         (static_cast<uint32_t>(now_ms - state.last_ivt_as_ms) >= cfg.ivt_timeout_ms)) {
         state.ivt_as_online = false;
+        state.ivt_as_fault  = false;
     }
     if (state.ivt_current_online && (cfg.ivt_timeout_ms > 0U) &&
         (static_cast<uint32_t>(now_ms - state.last_ivt_current_ms) >= cfg.ivt_timeout_ms)) {
         state.ivt_current_online = false;
+        state.ivt_current_fault  = false;
     }
+    state.ivt_fault = state.ivt_as_fault || state.ivt_current_fault;
 
     if (!state.soc_valid && cells_valid) {
         const uint16_t ocv_cp    = estimateOcvSocCentiPercent(avg_cell_code);
@@ -231,7 +237,7 @@ void update(SocEstimatorState& state, const SocConfig& cfg, bool cells_valid,
         }
     }
 
-    if (cells_valid && !state.ivt_fault && state.ivt_current_online) {
+    if (cells_valid && state.ivt_current_online && !state.ivt_current_fault) {
         const int64_t abs_current_ma = abs64(state.pack_current_ma);
 
         if (!state.full_anchor_latched && (max_cell_code >= cfg.full_cell_code) &&
@@ -250,25 +256,28 @@ void update(SocEstimatorState& state, const SocConfig& cfg, bool cells_valid,
         } else {
             state.full_hold_active = false;
         }
+    } else {
+        state.full_hold_active = false;
+    }
 
-        if (!state.empty_anchor_latched && (min_cell_code <= cfg.empty_cell_code) &&
-            (abs_current_ma <= cfg.empty_max_current_ma)) {
-            if (!state.empty_hold_active) {
-                state.empty_hold_active   = true;
-                state.empty_hold_start_ms = now_ms;
-            }
-            if (static_cast<uint32_t>(now_ms - state.empty_hold_start_ms) >= cfg.empty_hold_ms) {
-                state.remaining_as_x10     = 0;
-                state.calibrated           = true;
-                state.empty_anchor_latched = true;
-                state.empty_hold_active    = false;
-                state.save_pending         = true;
-            }
-        } else {
-            state.empty_hold_active = false;
+    const bool empty_current_ok =
+        !state.ivt_current_online ||
+        (!state.ivt_current_fault && (abs64(state.pack_current_ma) <= cfg.empty_max_current_ma));
+
+    if (cells_valid && empty_current_ok && !state.empty_anchor_latched &&
+        (min_cell_code <= cfg.empty_cell_code)) {
+        if (!state.empty_hold_active) {
+            state.empty_hold_active   = true;
+            state.empty_hold_start_ms = now_ms;
+        }
+        if (static_cast<uint32_t>(now_ms - state.empty_hold_start_ms) >= cfg.empty_hold_ms) {
+            state.remaining_as_x10     = 0;
+            state.calibrated           = true;
+            state.empty_anchor_latched = true;
+            state.empty_hold_active    = false;
+            state.save_pending         = true;
         }
     } else {
-        state.full_hold_active  = false;
         state.empty_hold_active = false;
     }
 

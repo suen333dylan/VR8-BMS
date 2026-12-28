@@ -50,12 +50,15 @@ struct SocEstimatorState {
     bool     flash_ok;
     bool     ivt_as_online;
     bool     ivt_current_online;
+    bool     ivt_as_fault;
+    bool     ivt_current_fault;
     bool     ivt_fault;
     bool     has_ivt_as_baseline;
 
     int32_t  remaining_as_x10;
     int32_t  last_ivt_as;
     uint32_t last_ivt_as_ms;
+    uint32_t last_ivt_as_valid_ms;
     int32_t  pack_current_ma;
     uint32_t last_ivt_current_ms;
     uint32_t ivt_reset_count;
@@ -72,6 +75,7 @@ struct SocEstimatorState {
     uint32_t flash_seq;
     int32_t  last_saved_as_x10;
     uint32_t last_save_ms;
+    bool     has_attempted_save;
     bool     has_saved_once;
     bool     save_pending;
     bool     immediate_save_pending;
@@ -82,11 +86,14 @@ struct SocEstimatorState {
           flash_ok(false),
           ivt_as_online(false),
           ivt_current_online(false),
+          ivt_as_fault(false),
+          ivt_current_fault(false),
           ivt_fault(false),
           has_ivt_as_baseline(false),
           remaining_as_x10(0),
           last_ivt_as(0),
           last_ivt_as_ms(0),
+          last_ivt_as_valid_ms(0),
           pack_current_ma(0),
           last_ivt_current_ms(0),
           ivt_reset_count(0),
@@ -100,6 +107,7 @@ struct SocEstimatorState {
           flash_seq(0),
           last_saved_as_x10(0),
           last_save_ms(0),
+          has_attempted_save(false),
           has_saved_once(false),
           save_pending(false),
           immediate_save_pending(false) {}

@@ -115,7 +115,7 @@ The vehicle already has an Isabellenhütte IVT-S sensor on the same `CAN0` (`CAN
   - Otherwise compute `int64_t delta_as = (int64_t)raw_as - (int64_t)last_ivt_as` and `uint32_t elapsed_ms = now - last_ivt_as_ms`.
   - **IVT reboot / discontinuity detection**:
     - Compute max physically plausible change: `int64_t max_plausible = 50 + ((int64_t)elapsed_ms * 700) / 1000` (allows up to `700 A` peak — above the cell's `647.5 A` peak rating — plus `50 As` margin for timing jitter).
-    - Also detect clear counter reset back to zero: if `llabs(last_ivt_as) > 50` and `llabs(raw_as) <= 10` and `elapsed_ms < 5000` (counter jumped back near zero), treat as IVT reboot.
+    - Also detect clear counter reset back to zero: if `llabs(last_ivt_as) > 50` and `llabs(raw_as) <= 10` (counter jumped back near zero), treat as IVT reboot.
     - If discontinuity/reboot detected: re-anchor `last_ivt_as = raw_as` without changing `remaining_as`, increment `ivt_reset_count`.
     - Else apply sign (`discharge_as = IVT_DISCHARGE_POSITIVE ? delta_as : -delta_as`), update `remaining_as -= discharge_as`, clamp to `[0, SOC_NOMINAL_CAPACITY_AS]`, and update `last_ivt_as = raw_as`.
   - Update `last_ivt_as_ms = now`, `ivt_online = true`.

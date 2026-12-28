@@ -163,6 +163,90 @@ static void test_ivt_as_reboot_and_fault_rejection() {
     BmsSocCore::applyIvtAsFrame(state, cfg, 12, IVT_FLAG_NONE, 1400);
     CHECK_TRUE(!state.ivt_fault);
     CHECK_EQ_I64(state.remaining_as_x10, 332900);
+
+    // IVT reboot after long outage (elapsed_ms = 60000, last_ivt_as = 40000 -> raw_as = 0)
+    SocEstimatorState reboot_long;
+    BmsSocCore::restoreFromSaved(reboot_long, cfg, 333000, 66600, true, 0, 1);
+    BmsSocCore::applyIvtAsFrame(reboot_long, cfg, 40000, IVT_FLAG_NONE, 1000);
+    BmsSocCore::applyIvtAsFrame(reboot_long, cfg, 0, IVT_FLAG_NONE, 61000);
+    CHECK_EQ_I64(reboot_long.remaining_as_x10, 333000);
+    CHECK_EQ_I64(reboot_long.last_ivt_as, 0);
+    CHECK_EQ_U64(reboot_long.ivt_reset_count, 1);
+}
+
+static void test_ivt_fault_isolation_and_ocs_non_freezing() {
+    SocConfig cfg = makeDefaultConfig();
+    cfg.ivt_timeout_ms = 2000;
+
+    SocEstimatorState state;
+    BmsSocCore::restoreFromSaved(state, cfg, 650000, 66600, false, 0, 1);
+
+    // Baseline 0x527 and clean 0x521
+    BmsSocCore::applyIvtAsFrame(state, cfg, 1000, IVT_FLAG_NONE, 1000);
+    BmsSocCore::applyIvtCurrentFrame(state, cfg, 200, IVT_FLAG_NONE, 1000);
+
+    // OCS (0x01) on 0x527 sets IVT_FAULT flag without freezing integration
+    BmsSocCore::applyIvtAsFrame(state, cfg, 1050, IVT_FLAG_OCS, 1100);
+    CHECK_TRUE(state.ivt_as_fault);
+    CHECK_TRUE(!state.ivt_current_fault);
+    CHECK_TRUE(state.ivt_fault);
+    CHECK_TRUE((BmsSocCore::statusFlags(state, cfg) & SOC_STATUS_IVT_FAULT) != 0U);
+    CHECK_EQ_I64(state.remaining_as_x10, 649500);
+
+    // Clean 0x521 must NOT wipe 0x527 fault
+    BmsSocCore::applyIvtCurrentFrame(state, cfg, 200, IVT_FLAG_NONE, 1200);
+    CHECK_TRUE(state.ivt_as_fault);
+    CHECK_TRUE(state.ivt_fault);
+
+    // ANY_ERROR (0x04) on 0x527 also sets IVT_FAULT without freezing integration
+    BmsSocCore::applyIvtAsFrame(state, cfg, 1060, IVT_FLAG_ANY_ERROR, 1300);
+    CHECK_TRUE(state.ivt_as_fault);
+    CHECK_TRUE(state.ivt_fault);
+    CHECK_EQ_I64(state.remaining_as_x10, 649400);
+
+    // Clean 0x527 clears ivt_as_fault
+    BmsSocCore::applyIvtAsFrame(state, cfg, 1070, IVT_FLAG_NONE, 1400);
+    CHECK_TRUE(!state.ivt_as_fault);
+    CHECK_TRUE(!state.ivt_fault);
+    CHECK_EQ_I64(state.remaining_as_x10, 649300);
+
+    // OCS on 0x521 sets ivt_current_fault while still updating pack_current_ma
+    BmsSocCore::applyIvtCurrentFrame(state, cfg, 180000, IVT_FLAG_OCS, 1500);
+    CHECK_TRUE(state.ivt_current_fault);
+    CHECK_TRUE(state.ivt_fault);
+    CHECK_EQ_I64(state.pack_current_ma, 180000);
+
+    // SYSTEM_ERROR on 0x521 rejects pack_current_ma update and blocks full-charge anchor;
+    // clean 0x527 must NOT wipe ivt_current_fault
+    BmsSocCore::applyIvtCurrentFrame(state, cfg, 100, IVT_FLAG_SYSTEM_ERROR, 1600);
+    CHECK_EQ_I64(state.pack_current_ma, 180000);
+    BmsSocCore::applyIvtAsFrame(state, cfg, 1070, IVT_FLAG_NONE, 1700);
+    CHECK_TRUE(state.ivt_current_fault);
+    CHECK_TRUE(state.ivt_fault);
+    BmsSocCore::update(state, cfg, true, 43300, 43300, 43300, 1700);
+    BmsSocCore::update(state, cfg, true, 43300, 43300, 43300, 12000);
+    CHECK_TRUE(!state.calibrated);
+    CHECK_EQ_I64(state.remaining_as_x10, 649300);
+
+    // Timeout on 0x521 clears ivt_current_fault and recomputes ivt_fault
+    BmsSocCore::applyIvtAsFrame(state, cfg, 1070, IVT_FLAG_NONE, 14000);
+    BmsSocCore::update(state, cfg, true, 38000, 38000, 38000, 14000);
+    CHECK_TRUE(!state.ivt_current_online);
+    CHECK_TRUE(!state.ivt_current_fault);
+    CHECK_TRUE(!state.ivt_fault);
+
+    // Prolonged 0x527 SYSTEM_ERROR frames (10 s) followed by clean recovery preserves delta timing
+    for (uint32_t t = 14500; t <= 24000; t += 500) {
+        BmsSocCore::applyIvtAsFrame(state, cfg, 999999, IVT_FLAG_SYSTEM_ERROR, t);
+        CHECK_TRUE(state.ivt_as_fault);
+        CHECK_TRUE(state.ivt_fault);
+        CHECK_EQ_I64(state.remaining_as_x10, 649300);
+    }
+    BmsSocCore::applyIvtAsFrame(state, cfg, 2070, IVT_FLAG_NONE, 24500);
+    CHECK_TRUE(!state.ivt_as_fault);
+    CHECK_TRUE(!state.ivt_fault);
+    CHECK_EQ_I64(state.remaining_as_x10, 639300);
+    CHECK_EQ_U64(state.ivt_reset_count, 0);
 }
 
 static void test_cold_start_ocv_and_restore_capacity_scaling() {
@@ -274,7 +358,44 @@ static void test_empty_anchor_sag_rejection_and_hold() {
     BmsSocCore::update(state, cfg, true, 30200, 31000, 30500, 10000);
     CHECK_EQ_I64(state.remaining_as_x10, 0);
     CHECK_TRUE(state.calibrated);
+    CHECK_TRUE(state.empty_anchor_latched);
     CHECK_TRUE(state.save_pending);
+
+    // Offline IVT (ivt_current_online == false) must still allow empty auto-anchor,
+    // latch, and re-arm after SOC > 1%
+    SocEstimatorState offline_state;
+    BmsSocCore::restoreFromSaved(offline_state, cfg, 30000, 66600, false, 0, 1);
+    CHECK_TRUE(!offline_state.ivt_current_online);
+
+    BmsSocCore::update(offline_state, cfg, true, 30200, 31000, 30500, 1000);
+    BmsSocCore::update(offline_state, cfg, true, 30200, 31000, 30500, 3999);
+    CHECK_EQ_I64(offline_state.remaining_as_x10, 30000);
+    BmsSocCore::update(offline_state, cfg, true, 30200, 31000, 30500, 4000);
+    CHECK_EQ_I64(offline_state.remaining_as_x10, 0);
+    CHECK_TRUE(offline_state.calibrated);
+    CHECK_TRUE(offline_state.empty_anchor_latched);
+    CHECK_TRUE(offline_state.save_pending);
+
+    // While latched at 0%, holding empty cell voltage does not re-trigger save_pending
+    offline_state.save_pending      = false;
+    offline_state.has_saved_once    = true;
+    offline_state.last_saved_as_x10 = 0;
+    offline_state.last_save_ms      = 4000;
+    BmsSocCore::update(offline_state, cfg, true, 30200, 31000, 30500, 8000);
+    CHECK_TRUE(!offline_state.save_pending);
+
+    // SOC rises above 1% (> 100 centipercent) -> re-arms empty anchor
+    offline_state.remaining_as_x10  = 13320; // 2.00%
+    offline_state.last_saved_as_x10 = 13320;
+    BmsSocCore::update(offline_state, cfg, true, 30800, 31200, 31000, 8500);
+    CHECK_TRUE(!offline_state.empty_anchor_latched);
+
+    // Holding empty cell voltage again for 3000 ms re-anchors to 0%
+    BmsSocCore::update(offline_state, cfg, true, 30200, 31000, 30500, 9000);
+    BmsSocCore::update(offline_state, cfg, true, 30200, 31000, 30500, 12000);
+    CHECK_EQ_I64(offline_state.remaining_as_x10, 0);
+    CHECK_TRUE(offline_state.empty_anchor_latched);
+    CHECK_TRUE(offline_state.save_pending);
 }
 
 static void test_current_sentinel_clamp_and_split_timeout() {
@@ -300,6 +421,20 @@ static void test_current_sentinel_clamp_and_split_timeout() {
 
 static void test_pack_soc_can_payload_and_manual_cal() {
     SocConfig cfg = makeDefaultConfig();
+
+    // !soc_valid CAN payload: 0xFFFF, 0xFFFF, 0x8000 (-32768), flags=0, seq=0
+    SocEstimatorState invalid_state;
+    uint8_t           invalid_out[8] = {0};
+    BmsSocCore::packSocCanPayload(invalid_state, cfg, invalid_out);
+    CHECK_EQ_U64(invalid_out[0], 0xFF);
+    CHECK_EQ_U64(invalid_out[1], 0xFF);
+    CHECK_EQ_U64(invalid_out[2], 0xFF);
+    CHECK_EQ_U64(invalid_out[3], 0xFF);
+    CHECK_EQ_U64(invalid_out[4], 0x00);
+    CHECK_EQ_U64(invalid_out[5], 0x80);
+    CHECK_EQ_U64(invalid_out[6], 0x00);
+    CHECK_EQ_U64(invalid_out[7], 0x00);
+
     SocEstimatorState state;
     state.flash_ok = true;
     state.flash_seq = 0x12A5;
@@ -329,6 +464,12 @@ static void test_pack_soc_can_payload_and_manual_cal() {
                              SOC_STATUS_CALIBRATED);
     // Soc_Flash_Seq: 0x12A5 & 0xFF = 0xA5
     CHECK_EQ_U64(out[7], 0xA5);
+
+    // SOC_STATUS_LOW_WARN at 15% (== 1500) and cleared at 16% (> 1500)
+    BmsSocCore::setManualSocPercent(state, cfg, 15, 600);
+    CHECK_TRUE((BmsSocCore::statusFlags(state, cfg) & SOC_STATUS_LOW_WARN) != 0U);
+    BmsSocCore::setManualSocPercent(state, cfg, 16, 700);
+    CHECK_TRUE((BmsSocCore::statusFlags(state, cfg) & SOC_STATUS_LOW_WARN) == 0U);
 }
 
 static void test_parse_soc_percent_input() {
@@ -360,6 +501,7 @@ int main() {
     test_ocv_piecewise_interpolation_and_clamping();
     test_differential_as_discharge_and_charge_both_polarities();
     test_ivt_as_reboot_and_fault_rejection();
+    test_ivt_fault_isolation_and_ocs_non_freezing();
     test_cold_start_ocv_and_restore_capacity_scaling();
     test_full_charge_anchor_hold_and_rearm();
     test_empty_anchor_sag_rejection_and_hold();
@@ -371,6 +513,6 @@ int main() {
         fprintf(stderr, "TOTAL FAILURES: %d\n", g_failures);
         return 1;
     }
-    printf("ALL 11 TESTS PASSED\n");
+    printf("ALL 12 TESTS PASSED\n");
     return 0;
 }

@@ -126,12 +126,10 @@ bool shouldSaveToFlash(const SocEstimatorState& state, const SocConfig& cfg, uin
     const uint32_t since_save_ms = static_cast<uint32_t>(now_ms - state.last_save_ms);
 
     if (state.save_pending) {
-        if (!state.has_saved_once && (state.last_save_ms == 0U)) {
+        if (!state.has_attempted_save) {
             return true;
         }
-        if (since_save_ms >= cfg.flash_min_interval_ms) {
-            return true;
-        }
+        return since_save_ms >= cfg.flash_min_interval_ms;
     }
 
     if (!state.has_saved_once) {
