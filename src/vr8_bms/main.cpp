@@ -361,10 +361,13 @@ void loop() {
         uint16_t       max_cell_code = 0U;
         uint16_t       avg_cell_code = 0U;
         if (cells_valid) {
-            uint32_t sum_cell_code = 0U;
+            const bool ow_running    = LtcController::isOpenWireRunning(bmsState);
+            uint32_t   sum_cell_code = 0U;
             for (uint8_t ic = 0; ic < BmsConfig::TOTAL_IC; ++ic) {
                 for (uint8_t cell = 0; cell < BmsConfig::ACTIVE_CELLS_PER_IC; ++cell) {
-                    const uint16_t code = bmsState.ic[ic].cells.c_codes[cell];
+                    const uint16_t code = ow_running
+                                              ? bmsState.open_wire_ctx.saved_codes[ic][cell]
+                                              : bmsState.ic[ic].cells.c_codes[cell];
                     if (code < min_cell_code) min_cell_code = code;
                     if (code > max_cell_code) max_cell_code = code;
                     sum_cell_code += code;
