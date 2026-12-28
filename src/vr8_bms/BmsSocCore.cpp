@@ -306,6 +306,28 @@ void setManualSocPercent(SocEstimatorState& state, const SocConfig& cfg, uint8_t
     state.empty_anchor_latched   = (pct == 0U);
 }
 
+bool parseSocPercentInput(const char* buf, uint8_t len, uint8_t& out_pct) {
+    if ((buf == nullptr) || (len == 0U) || (len > 3U)) {
+        return false;
+    }
+
+    uint16_t val = 0U;
+    for (uint8_t i = 0U; i < len; ++i) {
+        const char ch = buf[i];
+        if ((ch < '0') || (ch > '9')) {
+            return false;
+        }
+        val = static_cast<uint16_t>((val * 10U) + static_cast<uint16_t>(ch - '0'));
+    }
+
+    if (val > 100U) {
+        return false;
+    }
+
+    out_pct = static_cast<uint8_t>(val);
+    return true;
+}
+
 uint16_t socCentiPercent(const SocEstimatorState& state, const SocConfig& cfg) {
     if (!state.soc_valid || cfg.nominal_capacity_as == 0U) {
         return 0xFFFFU;

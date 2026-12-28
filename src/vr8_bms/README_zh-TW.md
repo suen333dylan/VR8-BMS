@@ -74,13 +74,30 @@ UNO R4 Minima 採原生 USB CDC，韌體透過 `if (Serial)` 即時偵測電腦�
 | :--- | :--- |
 | `l` / `L` | 暫停／恢復每秒週期報表 |
 | `d` / `D` | 切換詳細模式（列出每片 IC 的 17 顆電芯電壓、`*` 平衡標記與 4 顆 NTC 溫度） |
+| `f` / `F` | 將 SOC 校準為 `100%`（滿充）並立即寫入 Data Flash |
+| `s` / `S` | 進入手動設定 SOC 模式（輸入 `0`–`100` 後按 Enter；`Esc` 或 `10 s` 逾時取消） |
 | `i` / `I` | 重新印出啟動設定摘要與按鍵說明 |
 
 ---
 
-## 5. CAN Bus 封包與 Fault Bits 對照表
+## 5. SOC 估算與 Data Flash 持久化
 
-* **速率與格式**：`500 kbps`（MCP2515 `16 MHz` 晶振）、29-bit 擴展幀（Extended Frame）。
+韌體結合 **Isabellenhütte IVT-S** CAN 電流／庫倫感測器、開路電壓（OCV）初值化與 RA4M1 Data Flash 斷電保存來追蹤電池剩餘電量（SOC）：
+
+* **電池組額定容量**：`18.5 Ah`（`66600 As`，定義於 `BmsConfig::SOC_NOMINAL_CAPACITY_AS`）。
+* **IVT-S CAN 接收與硬體過濾**：`BmsCan::initialize()` 於 MCP2515 設定遮罩（`0x07FF0000`）與濾波器，僅接收 11-bit 標準 ID **`0x521`**（`IVT_Msg_Result_I`，mux `0x00`，總電流 `mA`）與 **`0x527`**（`IVT_Msg_Result_As`，mux `0x06`，累積庫倫計數 `As`）。自動過濾擴展幀、DLC `< 6`、mux 不符、IVT 錯誤旗標與異常重開機歸零跳變。
+* **庫倫計數積分**：以 `0x527` 的差分 `ΔAs` 進行精確積分（預設 `IVT_DISCHARGE_POSITIVE = true`），逾時時間為 `2000 ms`（`IVT_TIMEOUT_MS`）。
+* **冷啟動 OCV 初值化**：開機若 Data Flash 無有效紀錄，於第一次有效 LTC6813 量測後以 `3.00 V ~ 4.35 V` 分段線性 OCV 表估算初始 SOC。
+* **自動滿充／放空錨點校正**：
+  * **滿充錨點（`100%`）**：`max_cell >= 4.330 V`（`SOC_FULL_CELL_CODE`）且 `|I| <= 500 mA` 持續 `10 s`（`SOC_FULL_HOLD_MS`）。
+  * **放空錨點（`0%`）**：`min_cell <= 3.050 V`（`SOC_EMPTY_CELL_CODE`）且 `|I| <= 5000 mA` 持續 `3 s`（`SOC_EMPTY_HOLD_MS`，避免大電流壓降誤判）。
+* **RA4M1 Data Flash 環狀紀錄**：`BmsSocStorage` 將 `SocFlashRecord`（含 `"VR8S"` magic、單調遞增 `seq`、`remaining_as_x10`、`nominal_as`、CRC-16/CCITT-FALSE）輪流寫入 **8 × 1 KB Data Flash 槽位**（共 `8 KB`）以分散磨損並防止斷電毀損。一般運行採節流寫入（ΔSOC `>= 0.5%` 且間隔 `>= 5 s`，或每 `30 s` 變動 `>= 10.0 As`），手動 `f`/`s` 校準則立即寫入並於寫入前後呼叫 `WDT.refresh()`。
+
+---
+
+## 6. CAN Bus 封包與 Fault Bits 對照表
+
+* **速率與格式**：`500 kbps`（MCP2515 `16 MHz` 晶振）；BMS 發送採 29-bit 擴展幀，IVT-S 接收濾波為 11-bit 標準幀（`0x521`、`0x527`）。
 * **週期與觸發**：全套資料每 `200 ms` 發送一次；當 `BMS_OK` 由 `true` 轉 `false` 的瞬間，立即額外補發一次 `0x1300` 狀態幀。
 * **自動恢復**：連續 `10` 次發送失敗後標記離線，每 `5000 ms` 自動重試 `MCP2515` 初始化。
 * **DBC 檔案**：根目錄 [`vr8_bms.dbc`](../../vr8_bms.dbc) 採用標準十進位 29-bit 擴展 ID（`0x80000000 | ID`，例如 `0x1300` → `2147488512`）。
@@ -89,10 +106,24 @@ UNO R4 Minima 採原生 USB CDC，韌體透過 `if (Serial)` 即時偵測電腦�
 
 | Base ID (Hex) | DBC ID (Dec) | 名稱 | 頻率 / 條件 | 內容格式（Little-Endian） |
 | :--- | :--- | :--- | :--- | :--- |
+| `0x521` (Std RX) | — | `IVT_Msg_Result_I` | 接收（`IVT-S`） | `B2–B5` 為 Big-endian `int32` 總電流（`mA`），`B0` mux `0x00`，`B1` 狀態／計數 |
+| `0x527` (Std RX) | — | `IVT_Msg_Result_As` | 接收（`IVT-S`） | `B2–B5` 為 Big-endian `int32` 庫倫計數（`As`），`B0` mux `0x06`，`B1` 狀態／計數 |
 | `0x1100`–`0x1154` | `2147488000`+ | `ICx_CellFrame0..4` | `200 ms` | 每片 IC 5 幀（每幀 4 顆電芯，`uint16`，`0.0001 V/bit`，未用補 `0xFFFF`） |
 | `0x1200`–`0x1205` | `2147488256`+ | `ICx_Temperatures` | `200 ms` | 每片 IC 4 顆 NTC（`int16`，`0.1 °C/bit`，`32767` 代表感測器錯誤） |
-| `0x1300` | `2147488512` | `Pack_Status` | `200 ms` + 故障邊緣 | `B0`: Fault Bits、`B1`: Balance IC Mask（6-bit）、`B2–B3`: Reserved (`0`)、`B4–B5`: Pack Min V (`0.0001 V/bit`)、`B6–B7`: Pack Max V (`0.0001 V/bit`) |
+| `0x1300` | `2147488512` | `Pack_Status` | `200 ms` + 故障邊緣 | `B0`: Fault Bits、`B1`: Balance IC Mask（6-bit）、`B2–B3`: `Pack_SOC`（`uint16`，`0.01 %/bit`，`0xFFFF` = 無效）、`B4–B5`: Pack Min V (`0.0001 V/bit`)、`B6–B7`: Pack Max V (`0.0001 V/bit`) |
+| `0x1301` | `2147488513` | `Pack_SOC` | `200 ms` | `B0–B1`: `Pack_SOC`（`0.01 %/bit`，`0xFFFF` = 無效）、`B2–B3`: `Pack_Remaining_Ah`（`0.01 Ah/bit`，`0xFFFF` = 無效）、`B4–B5`: `Pack_Current`（`int16`，`0.1 A/bit`，`-32768` = 離線）、`B6`: `Soc_Status_Flags`、`B7`: `Soc_Flash_Seq`（低 8 位） |
 | `0x1400`–`0x1405` | `2147488768`+ | `ICx_Balance` | `200 ms`（僅 `discharge_enabled` 時） | `B0–B2` 低 17 bit：該片 IC 實際寫入 LTC6813 的有效平衡遮罩（`discharge_mask & balance_mask`） |
+
+### `0x1301` Byte 6：`Soc_Status_Flags` 定義
+
+| Bit | Mask | 常數名稱 | 意義 |
+| :--- | :--- | :--- | :--- |
+| Bit 0 | `0x01` | `SOC_STATUS_VALID` | SOC 已完成初始化（Flash 還原、OCV 或手動設定） |
+| Bit 1 | `0x02` | `SOC_STATUS_IVT_ONLINE` | 於 `IVT_TIMEOUT_MS` 內有收到 IVT-S `0x527` 庫倫幀 |
+| Bit 2 | `0x04` | `SOC_STATUS_FLASH_OK` | 最近一次 Data Flash SOC 讀寫成功 |
+| Bit 3 | `0x08` | `SOC_STATUS_CALIBRATED` | 已通過滿充／放空錨點或手動校準 |
+| Bit 4 | `0x10` | `SOC_STATUS_IVT_FAULT` | IVT-S 訊框回報 OCS／超範圍／系統錯誤旗標 |
+| Bit 5 | `0x20` | `SOC_STATUS_LOW_WARN` | `Pack_SOC <= 15.00%`（`SOC_LOW_WARN_CENTIPERCENT`） |
 
 ### `0x1300` Byte 0：`Pack_Fault_Bits` 定義
 
@@ -108,7 +139,7 @@ UNO R4 Minima 採原生 USB CDC，韌體透過 `if (Serial)` 即時偵測電腦�
 
 ---
 
-## 6. 現場故障排查指南
+## 7. 現場故障排查指南
 
 | 現象 / 錯誤碼 | 可能原因 | 排查步驟 |
 | :--- | :--- | :--- |

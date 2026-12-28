@@ -74,13 +74,30 @@ Using UNO R4 Minima's native USB CDC (`if (Serial)`):
 | :--- | :--- |
 | `l` / `L` | Pause / resume periodic 1 s cycle report |
 | `d` / `D` | Toggle Detail Mode (17 cell voltages, `*` balancing indicator, 4 NTC temps per IC) |
+| `f` / `F` | Calibrate SOC to `100%` (Full) and immediately persist to Data Flash |
+| `s` / `S` | Enter manual SOC calibration mode (`0`–`100` + Enter; `Esc` or `10 s` timeout to cancel) |
 | `i` / `I` | Reprint Startup Summary and key help |
 
 ---
 
-## 5. CAN Bus Protocol & Fault Bits
+## 5. SOC Estimation & Data Flash Persistence
 
-* **Bus Settings**: `500 kbps` (`16 MHz` MCP2515 crystal), 29-bit Extended Frames.
+The firmware estimates State of Charge using an **Isabellenhütte IVT-S** current/charge shunt over CAN plus open-circuit voltage (OCV) fallback and RA4M1 Data Flash persistence:
+
+* **Pack Nominal Capacity**: `18.5 Ah` (`66600 As`, configured via `BmsConfig::SOC_NOMINAL_CAPACITY_AS`).
+* **IVT-S CAN RX & Hardware Filter**: `BmsCan::initialize()` configures MCP2515 acceptance masks (`0x07FF0000`) and filters to accept only 11-bit Standard IDs **`0x521`** (`IVT_Msg_Result_I`, mux `0x00`, pack current in `mA`) and **`0x527`** (`IVT_Msg_Result_As`, mux `0x06`, Coulomb counter in `As`). Extended frames, short DLC (`< 6`), mux mismatches, IVT error flags, and sudden IVT counter resets/overflows are rejected.
+* **Coulomb Counting**: Uses differential `ΔAs` from `0x527` (`IVT_DISCHARGE_POSITIVE = true` by default). Timeout is `2000 ms` (`IVT_TIMEOUT_MS`).
+* **Cold-Start OCV Fallback**: If no valid Flash record exists at boot, the first valid LTC6813 poll initializes SOC via piecewise-linear OCV interpolation across `3.00 V ~ 4.35 V`.
+* **Automatic End-of-Charge / Empty Anchors**:
+  * **Full (`100%`)**: `max_cell >= 4.330 V` (`SOC_FULL_CELL_CODE`) and `|I| <= 500 mA` held for `10 s` (`SOC_FULL_HOLD_MS`).
+  * **Empty (`0%`)**: `min_cell <= 3.050 V` (`SOC_EMPTY_CELL_CODE`) and `|I| <= 5000 mA` held for `3 s` (`SOC_EMPTY_HOLD_MS`, rejects load-sag false triggers).
+* **RA4M1 Data Flash Ring Buffer**: `BmsSocStorage` stores `SocFlashRecord` structs (`"VR8S"` magic, monotonic `seq`, `remaining_as_x10`, `nominal_as`, CRC-16/CCITT-FALSE) across **8 × 1 KB Data Flash slots** (`8 KB` total) for wear leveling and power-loss safety. Writes are throttled (`>= 0.5%` ΔSOC with `5 s` min interval, or `30 s` periodic with `>= 10.0 As` change), while manual `f`/`s` calibrations save immediately with `WDT.refresh()` protection.
+
+---
+
+## 6. CAN Bus Protocol & Fault Bits
+
+* **Bus Settings**: `500 kbps` (`16 MHz` MCP2515 crystal), 29-bit Extended Frames for BMS TX; 11-bit Standard RX filters for IVT-S (`0x521`, `0x527`).
 * **Transmission**: Full telemetry every `200 ms`; an immediate `0x1300` Status frame is also sent on the `BMS_OK` falling edge (`true -> false`).
 * **Auto-Recovery**: After `10` consecutive TX failures, marks CAN offline and retries `MCP2515` init every `5000 ms`.
 * **DBC File**: Root [`vr8_bms.dbc`](../../vr8_bms.dbc) uses standard decimal 29-bit Extended IDs (`0x80000000 | ID`, e.g., `0x1300` → `2147488512`).
@@ -89,10 +106,24 @@ Using UNO R4 Minima's native USB CDC (`if (Serial)`):
 
 | Base ID (Hex) | DBC ID (Dec) | Name | Rate / Trigger | Payload (Little-Endian) |
 | :--- | :--- | :--- | :--- | :--- |
+| `0x521` (Std RX) | — | `IVT_Msg_Result_I` | RX (`IVT-S`) | Big-endian `int32` pack current (`mA`) in `B2–B5`, mux `0x00` (`B0`), status/counter (`B1`) |
+| `0x527` (Std RX) | — | `IVT_Msg_Result_As` | RX (`IVT-S`) | Big-endian `int32` Coulomb counter (`As`) in `B2–B5`, mux `0x06` (`B0`), status/counter (`B1`) |
 | `0x1100`–`0x1154` | `2147488000`+ | `ICx_CellFrame0..4` | `200 ms` | 5 frames/IC, 4 cells/frame (`uint16`, `0.0001 V/bit`, unused `0xFFFF`) |
 | `0x1200`–`0x1205` | `2147488256`+ | `ICx_Temperatures` | `200 ms` | 4 NTCs/IC (`int16`, `0.1 °C/bit`, `32767` = sensor error) |
-| `0x1300` | `2147488512` | `Pack_Status` | `200 ms` + fault edge | `B0`: Fault Bits, `B1`: Balance IC Mask (6-bit), `B2–B3`: Reserved (`0`), `B4–B5`: Pack Min V (`0.0001 V/bit`), `B6–B7`: Pack Max V (`0.0001 V/bit`) |
+| `0x1300` | `2147488512` | `Pack_Status` | `200 ms` + fault edge | `B0`: Fault Bits, `B1`: Balance IC Mask (6-bit), `B2–B3`: `Pack_SOC` (`uint16`, `0.01 %/bit`, `0xFFFF` = invalid), `B4–B5`: Pack Min V (`0.0001 V/bit`), `B6–B7`: Pack Max V (`0.0001 V/bit`) |
+| `0x1301` | `2147488513` | `Pack_SOC` | `200 ms` | `B0–B1`: `Pack_SOC` (`0.01 %/bit`, `0xFFFF` = invalid), `B2–B3`: `Pack_Remaining_Ah` (`0.01 Ah/bit`, `0xFFFF` = invalid), `B4–B5`: `Pack_Current` (`int16`, `0.1 A/bit`, `-32768` = offline), `B6`: `Soc_Status_Flags`, `B7`: `Soc_Flash_Seq` (LSB) |
 | `0x1400`–`0x1405` | `2147488768`+ | `ICx_Balance` | `200 ms` (when `discharge_enabled`) | Low 17 bits (`B0–B2`): actual active balance mask (`discharge_mask & balance_mask`) |
+
+### `0x1301` Byte 6: `Soc_Status_Flags`
+
+| Bit | Mask | Constant | Description |
+| :--- | :--- | :--- | :--- |
+| Bit 0 | `0x01` | `SOC_STATUS_VALID` | SOC estimate is initialized (Flash, OCV, or manual) |
+| Bit 1 | `0x02` | `SOC_STATUS_IVT_ONLINE` | IVT-S `0x527` Coulomb frame received within `IVT_TIMEOUT_MS` |
+| Bit 2 | `0x04` | `SOC_STATUS_FLASH_OK` | Latest Data Flash SOC load/save succeeded |
+| Bit 3 | `0x08` | `SOC_STATUS_CALIBRATED` | SOC was anchored (full/empty hold) or manually calibrated |
+| Bit 4 | `0x10` | `SOC_STATUS_IVT_FAULT` | IVT-S frame reported OCS/range/system error bit |
+| Bit 5 | `0x20` | `SOC_STATUS_LOW_WARN` | `Pack_SOC <= 15.00%` (`SOC_LOW_WARN_CENTIPERCENT`) |
 
 ### `0x1300` Byte 0: `Pack_Fault_Bits`
 
@@ -108,7 +139,7 @@ Using UNO R4 Minima's native USB CDC (`if (Serial)`):
 
 ---
 
-## 6. Field Troubleshooting
+## 7. Field Troubleshooting
 
 | Symptom / Fault | Likely Cause | Action |
 | :--- | :--- | :--- |

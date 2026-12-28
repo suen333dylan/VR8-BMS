@@ -331,6 +331,29 @@ static void test_pack_soc_can_payload_and_manual_cal() {
     CHECK_EQ_U64(out[7], 0xA5);
 }
 
+static void test_parse_soc_percent_input() {
+    uint8_t pct = 0xFF;
+    CHECK_TRUE(BmsSocCore::parseSocPercentInput("0", 1, pct));
+    CHECK_EQ_U64(pct, 0);
+
+    CHECK_TRUE(BmsSocCore::parseSocPercentInput("50", 2, pct));
+    CHECK_EQ_U64(pct, 50);
+
+    CHECK_TRUE(BmsSocCore::parseSocPercentInput("100", 3, pct));
+    CHECK_EQ_U64(pct, 100);
+
+    CHECK_TRUE(!BmsSocCore::parseSocPercentInput("", 0, pct));
+    CHECK_TRUE(!BmsSocCore::parseSocPercentInput(nullptr, 1, pct));
+    CHECK_TRUE(!BmsSocCore::parseSocPercentInput("101", 3, pct));
+    CHECK_TRUE(!BmsSocCore::parseSocPercentInput("999", 3, pct));
+    CHECK_TRUE(!BmsSocCore::parseSocPercentInput("5a", 2, pct));
+    CHECK_TRUE(!BmsSocCore::parseSocPercentInput("-1", 2, pct));
+    CHECK_TRUE(!BmsSocCore::parseSocPercentInput("+50", 3, pct));
+    CHECK_TRUE(!BmsSocCore::parseSocPercentInput(" 50", 3, pct));
+    CHECK_TRUE(!BmsSocCore::parseSocPercentInput("50 ", 3, pct));
+    CHECK_TRUE(!BmsSocCore::parseSocPercentInput("1000", 4, pct));
+}
+
 int main() {
     test_decode_ivt_valid_current_and_as();
     test_decode_ivt_rejects_extended_short_or_mux_mismatch();
@@ -342,11 +365,12 @@ int main() {
     test_empty_anchor_sag_rejection_and_hold();
     test_current_sentinel_clamp_and_split_timeout();
     test_pack_soc_can_payload_and_manual_cal();
+    test_parse_soc_percent_input();
 
     if (g_failures != 0) {
         fprintf(stderr, "TOTAL FAILURES: %d\n", g_failures);
         return 1;
     }
-    printf("ALL 10 TESTS PASSED\n");
+    printf("ALL 11 TESTS PASSED\n");
     return 0;
 }

@@ -129,6 +129,8 @@ void update(SocEstimatorState& state, const SocConfig& cfg, bool cells_valid,
 void setManualSocPercent(SocEstimatorState& state, const SocConfig& cfg, uint8_t pct,
                          uint32_t now_ms);
 
+bool parseSocPercentInput(const char* buf, uint8_t len, uint8_t& out_pct);
+
 uint16_t socCentiPercent(const SocEstimatorState& state, const SocConfig& cfg);
 
 uint16_t remainingCentiAh(const SocEstimatorState& state);
