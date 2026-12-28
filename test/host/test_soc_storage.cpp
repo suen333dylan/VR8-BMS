@@ -228,6 +228,34 @@ static void test_should_save_throttling_and_triggers() {
     first_boot.remaining_as_x10 = 333000;
     CHECK_TRUE(BmsSocStorageCore::shouldSaveToFlash(first_boot, cfg, 0U));
     CHECK_TRUE(BmsSocStorageCore::shouldSaveToFlash(first_boot, cfg, 100U));
+
+    // After a failed first save (save_pending cleared, last_save_ms updated), must not spin-loop;
+    // even if save_pending is later re-asserted, non-zero last_save_ms throttles by flash_min_interval_ms
+    SocEstimatorState first_fail;
+    first_fail.soc_valid              = true;
+    first_fail.has_saved_once         = false;
+    first_fail.flash_ok               = false;
+    first_fail.last_save_ms           = 200U;
+    first_fail.save_pending           = false;
+    first_fail.immediate_save_pending = false;
+    first_fail.remaining_as_x10       = 333000;
+    CHECK_TRUE(!BmsSocStorageCore::shouldSaveToFlash(first_fail, cfg, 201U));
+    first_fail.save_pending = true;
+    CHECK_TRUE(!BmsSocStorageCore::shouldSaveToFlash(first_fail, cfg, 5199U));
+    CHECK_TRUE(BmsSocStorageCore::shouldSaveToFlash(first_fail, cfg, 5200U));
+
+    // After a failed save when has_saved_once == true, delta retries wait for flash_min_interval_ms
+    SocEstimatorState retry_state;
+    retry_state.soc_valid              = true;
+    retry_state.has_saved_once         = true;
+    retry_state.flash_ok               = false;
+    retry_state.last_save_ms           = 10000U;
+    retry_state.last_saved_as_x10      = 333000;
+    retry_state.remaining_as_x10       = 329000; // delta = 4000 >= 3330
+    retry_state.save_pending           = false;
+    retry_state.immediate_save_pending = false;
+    CHECK_TRUE(!BmsSocStorageCore::shouldSaveToFlash(retry_state, cfg, 14999U));
+    CHECK_TRUE(BmsSocStorageCore::shouldSaveToFlash(retry_state, cfg, 15000U));
 }
 
 int main() {

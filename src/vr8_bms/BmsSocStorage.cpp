@@ -57,6 +57,7 @@ bool BmsSocStorage::save(SocEstimatorState& state, const SocConfig& cfg, uint32_
 
     state.flash_ok               = false;
     state.last_save_ms           = now_ms;
+    state.save_pending           = false;
     state.immediate_save_pending = false;
     return false;
 }
