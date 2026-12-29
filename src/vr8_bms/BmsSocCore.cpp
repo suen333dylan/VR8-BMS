@@ -12,7 +12,8 @@ const uint8_t IVT_FATAL_FAULT_MASK =
 const uint8_t IVT_ANY_FAULT_MASK =
     IVT_FLAG_OCS | IVT_FLAG_OUT_OF_RANGE | IVT_FLAG_ANY_ERROR | IVT_FLAG_SYSTEM_ERROR;
 
-const uint16_t ANCHOR_REARM_HYST_CODE = 500U;
+// 自動滿充/放空錨點暫時停用，僅保留手動重置 SOC
+// const uint16_t ANCHOR_REARM_HYST_CODE = 500U;
 
 struct OcvPoint {
     uint16_t cell_code;
@@ -216,6 +217,10 @@ void update(SocEstimatorState& state, const SocConfig& cfg, bool cells_valid,
         return;
     }
 
+    // 自動滿充/放空錨點重置 SOC 已暫時註解，僅保留手動重置（Serial [f] / [s]）
+    (void)min_cell_code;
+    (void)max_cell_code;
+    /*
     const uint16_t cur_soc_cp = socCentiPercent(state, cfg);
 
     if (state.full_anchor_latched) {
@@ -280,6 +285,7 @@ void update(SocEstimatorState& state, const SocConfig& cfg, bool cells_valid,
     } else {
         state.empty_hold_active = false;
     }
+    */
 
     if (!state.save_pending && !state.immediate_save_pending && state.has_saved_once) {
         const int64_t delta_as_x10 =

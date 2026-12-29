@@ -43,7 +43,7 @@ constexpr uint32_t   kHealthCheckIntervalMs  = 30000;             // System heal
 constexpr uint32_t   kBmsCheckIntervalMs     = 100;               // BMS check interval (ms)
 constexpr uint32_t   kTestStateTimeoutMs     = 5000;
 constexpr float      kInputVoltageThresholdV = 8.0f;   // Minimum input voltage threshold (V)
-constexpr float      kOvervoltageThresholdV  = 396.0f; // Maximum input voltage threshold (V) //450
+constexpr float      kOvervoltageThresholdV  = 420.0f; // Maximum input voltage threshold (V) //450
 constexpr uint32_t   kOvercurrentTimeoutMs   = 500;    // Time to wait before declaring overcurrent fault (ms)
 constexpr uint8_t    overTemperatureLimit    = 60;     // Maximum allowed temperature in Celsius
 
