@@ -239,9 +239,16 @@ BO_ 2147488261 IC6_Temperatures: 8 BMS
 BO_ 2147488512 Pack_Status: 8 BMS
  SG_ Pack_Fault_Bits : 0|8@1+ (1,0) [0|255] "" Host
  SG_ Pack_Balance_IC_Mask : 8|6@1+ (1,0) [0|63] "" Host
- SG_ Pack_Reserved : 16|16@1+ (1,0) [0|0] "" Host
+ SG_ Pack_SOC : 16|16@1+ (0.01,0) [0|100] "%" Host
  SG_ Pack_Min_Cell_Voltage : 32|16@1+ (0.0001,0) [0|6.5535] "V" Host
  SG_ Pack_Max_Cell_Voltage : 48|16@1+ (0.0001,0) [0|6.5535] "V" Host
+
+BO_ 2147488513 Pack_SOC: 8 BMS
+ SG_ Pack_SOC : 0|16@1+ (0.01,0) [0|100] "%" Host
+ SG_ Pack_Remaining_Ah : 16|16@1+ (0.01,0) [0|655.34] "Ah" Host
+ SG_ Pack_Current : 32|16@1- (0.1,0) [-3276.7|3276.7] "A" Host
+ SG_ Soc_Status_Flags : 48|8@1+ (1,0) [0|255] "" Host
+ SG_ Soc_Flash_Seq : 56|8@1+ (1,0) [0|255] "" Host
 
 
 BO_ 2147488768 IC1_Balance: 8 BMS
@@ -271,6 +278,7 @@ CM_ BO_ 2147488004 "IC1 Cell 17, 100uV/bit";
 
 CM_ BO_ 2147488256 "IC1 Temperatures (NTC 1-4), 0.1 degC/bit";
 CM_ BO_ 2147488512 "Pack-level BMS Status aggregated from all ICs (Faults, Balance IC mask, Min/Max Voltage)";
+CM_ BO_ 2147488513 "Pack SOC, remaining capacity, IVT-S pack current, and SOC estimator status";
 CM_ BO_ 2147488768 "IC1 Cell Balance Status (17-bit mask)";
 CM_ BO_ 2147488080 "IC6 Cells 1-4, 100uV/bit";
 CM_ BO_ 2147488081 "IC6 Cells 5-8, 100uV/bit";
@@ -282,8 +290,14 @@ CM_ BO_ 2147488773 "IC6 Cell Balance Status (17-bit mask)";
 
 CM_ SG_ 2147488512 Pack_Fault_Bits "Bit 0: !BMS_OK, Bit 1: Under Temp, Bit 2: Over Temp, Bit 3: Cell Voltage OOR, Bit 4: Open Wire, Bit 5: Comm Error, Bit 6: POST Failed";
 CM_ SG_ 2147488512 Pack_Balance_IC_Mask "6-bit mask: each bit indicates if the corresponding IC has cells being balanced";
+CM_ SG_ 2147488512 Pack_SOC "Pack State of Charge, 0.01%/bit (0-10000 = 0.00-100.00%, 0xFFFF = invalid)";
 CM_ SG_ 2147488512 Pack_Min_Cell_Voltage "Minimum cell voltage across all ICs, 100uV/bit";
 CM_ SG_ 2147488512 Pack_Max_Cell_Voltage "Maximum cell voltage across all ICs, 100uV/bit";
+CM_ SG_ 2147488513 Pack_SOC "Pack State of Charge, 0.01%/bit (0-10000 = 0.00-100.00%, 0xFFFF = invalid)";
+CM_ SG_ 2147488513 Pack_Remaining_Ah "Remaining pack capacity, 0.01 Ah/bit (0xFFFF = invalid)";
+CM_ SG_ 2147488513 Pack_Current "Pack current from IVT-S (positive = discharge), 0.1 A/bit (-3276.8 / 0x8000 = offline/invalid)";
+CM_ SG_ 2147488513 Soc_Status_Flags "Bit 0: Valid, Bit 1: IVT Online, Bit 2: Flash OK, Bit 3: Calibrated, Bit 4: IVT Fault, Bit 5: Low SOC Warn";
+CM_ SG_ 2147488513 Soc_Flash_Seq "Low 8 bits of Data Flash SOC record sequence counter";
 
 BA_DEF_  "BusType" STRING ;
 BA_DEF_DEF_  "BusType" "CAN";

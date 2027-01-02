@@ -7,11 +7,11 @@
  * 執行流程：
  *   setup() -> 初始化 GPIO / SPI / LTC6813 / 開機自檢 (POST) / CAN / 硬體 Watchdog
  *   loop()  -> 餵狗並依非阻塞排程執行下列功能區塊：
- *     [1] USB Serial 偵測與指令（未連線時零開銷；連線後自動輸出並支援 l/d/i）
+ *     [1] USB Serial 偵測與指令（未連線時零開銷；連線後自動輸出並支援 l/d/f/s/i）
  *     [2] 電池量測輪詢         (POLL_INTERVAL_MS)
  *     [3] 開路診斷狀態機       (OPEN_WIRE_INTERVAL_MS，非阻塞)
  *     [4] 故障判定與平衡       (BALANCE_INTERVAL_MS + 遲滯恢復)
- *     [5] CAN 狀態回報         (CAN_TX_INTERVAL_MS，故障邊緣立即補發一次 Status)
+ *     [5] CAN 狀態回報與 RX    (CAN_TX_INTERVAL_MS + IVT-S 0x521/0x527 接收)
  *     [6] 序列埠診斷報表       (僅在 USB Serial 已連線且未暫停時輸出)
  */
 
@@ -22,6 +22,9 @@
 #include "mcp_can.h"
 #include "BmsState.h"
 #include "BmsConfig.h"
+#include "BmsSocCore.h"
+#include "BmsSocStorageCore.h"
+#include "BmsSocStorage.h"
 #include "LtcController.h"
 #include "BmsLogic.h"
 #include "BmsCan.h"
@@ -87,9 +90,37 @@ void printStartupSummary() {
         Serial.println(BmsConfig::OPEN_WIRE_BLOCKS_BMS_OK ? F("YES") : F("NO"));
     }
     Serial.println(F("-----------------------------------------"));
+    Serial.print(F(" - Nominal Capacity:         "));
+    Serial.print(BmsConfig::SOC_NOMINAL_CAPACITY_AS / 3600.0f, 2);
+    Serial.println(F(" Ah"));
+    Serial.print(F(" - IVT Discharge Polarity:   "));
+    Serial.println(BmsConfig::IVT_DISCHARGE_POSITIVE ? F("POSITIVE") : F("NEGATIVE"));
+    Serial.print(F(" - Full Anchor Voltage:      "));
+    Serial.print(BmsConfig::SOC_FULL_CELL_CODE * BmsConfig::CODE_TO_VOLT, 3);
+    Serial.println(F(" V"));
+    Serial.print(F(" - SOC / Flash State:        "));
+    if (bmsState.soc.soc_valid) {
+        const SocConfig soc_cfg = BmsConfig::makeSocConfig();
+        const uint16_t  soc_cp  = BmsSocCore::socCentiPercent(bmsState.soc, soc_cfg);
+        Serial.print(soc_cp / 100.0f, 1);
+        Serial.print(F("% ("));
+        Serial.print(bmsState.soc.calibrated ? F("CAL") : F("OCV"));
+        Serial.print(F(", Flash "));
+        Serial.print(bmsState.soc.flash_ok ? F("OK") : F("ERR"));
+        Serial.print(F(" #"));
+        Serial.print(bmsState.soc.flash_seq);
+        Serial.println(F(")"));
+    } else {
+        Serial.print(F("OCV pending (Flash #"));
+        Serial.print(bmsState.soc.flash_seq);
+        Serial.println(F(")"));
+    }
+    Serial.println(F("-----------------------------------------"));
     Serial.println(F(" Serial Commands:"));
     Serial.println(F("   [l] Pause / Resume periodic report"));
     Serial.println(F("   [d] Toggle detailed cell voltages"));
+    Serial.println(F("   [f] Calibrate SOC to 100% (Full)"));
+    Serial.println(F("   [s] Set SOC manually (0-100%)"));
     Serial.println(F("   [i] Print this summary & key help"));
     Serial.println(F("=========================================\n"));
 }
@@ -137,6 +168,9 @@ void setup() {
     bmsState.can_ready         = BmsCan::initialize();
     bmsState.last_can_retry_ms = millis();
 
+    // === 載入 Data Flash 中的 SOC 紀錄（若無有效紀錄則延後由 OCV 初值化） ===
+    BmsSocStorage::load(bmsState.soc, BmsConfig::makeSocConfig());
+
     // === 啟動硬體 Watchdog：MCU 當機或 SPI 死鎖時自動 Reset 並拉低 BMS_OK ===
     WDT.begin(BmsConfig::WDT_TIMEOUT_MS);
 }
@@ -146,6 +180,12 @@ void setup() {
 //---------------------------------------------------------------------------
 void loop() {
     WDT.refresh();
+
+    if (bmsState.can_ready) {
+        BmsCan::pollRx(bmsState);
+    }
+
+    const SocConfig soc_cfg = BmsConfig::makeSocConfig();
 
     // === [1] USB Serial 連線偵測與互動指令（未連線時零開銷） ===
     const bool serial_now = static_cast<bool>(Serial);
@@ -160,20 +200,93 @@ void loop() {
         bmsState.serial_connected   = false;
         bmsState.serial_log_enabled = true;
         bmsState.detail_mode        = false;
+        bmsState.soc_input_active   = false;
+        bmsState.soc_input_len      = 0;
     }
 
-    if (bmsState.serial_connected && Serial.available()) {
-        const char c = static_cast<char>(Serial.read());
-        if (c == 'd' || c == 'D') {
-            bmsState.detail_mode = !bmsState.detail_mode;
-            Serial.print(F("\n>>> Detail Mode: "));
-            Serial.println(bmsState.detail_mode ? F("ON <<<") : F("OFF <<<"));
-        } else if (c == 'l' || c == 'L') {
-            bmsState.serial_log_enabled = !bmsState.serial_log_enabled;
-            Serial.print(F("\n>>> Periodic Log: "));
-            Serial.println(bmsState.serial_log_enabled ? F("RESUMED <<<") : F("PAUSED <<<"));
-        } else if (c == 'i' || c == 'I') {
-            printStartupSummary();
+    if (bmsState.serial_connected && bmsState.soc_input_active &&
+        static_cast<uint32_t>(millis() - bmsState.soc_input_start_ms) >= 10000UL) {
+        bmsState.soc_input_active = false;
+        bmsState.soc_input_len    = 0;
+        Serial.println(F("\n>>> SOC input timeout (cancelled) <<<"));
+    }
+
+    if (bmsState.serial_connected) {
+        while (Serial.available()) {
+            const char c = static_cast<char>(Serial.read());
+            if (bmsState.soc_input_active) {
+                if (c == '\r' || c == '\n') {
+                    if (bmsState.soc_input_len == 0) {
+                        if (static_cast<uint32_t>(millis() - bmsState.soc_input_start_ms) < 50UL) {
+                            continue;
+                        }
+                        bmsState.soc_input_active = false;
+                        Serial.println(F("\n>>> SOC input cancelled <<<"));
+                        continue;
+                    }
+                    uint8_t pct = 0;
+                    if (BmsSocCore::parseSocPercentInput(bmsState.soc_input_buf, bmsState.soc_input_len, pct)) {
+                        const uint32_t save_ms     = millis();
+                        BmsSocCore::setManualSocPercent(bmsState.soc, soc_cfg, pct, save_ms);
+                        const bool     flash_saved = BmsSocStorage::save(bmsState.soc, soc_cfg, save_ms);
+                        Serial.print(F("\n>>> SOC calibrated to "));
+                        Serial.print(pct);
+                        Serial.print(F("% (Flash "));
+                        Serial.print(flash_saved ? F("SAVED #") : F("SAVE ERR #"));
+                        Serial.print(bmsState.soc.flash_seq);
+                        Serial.println(F(") <<<"));
+                    } else {
+                        Serial.println(F("\n>>> Invalid SOC (enter 0-100) <<<"));
+                    }
+                    bmsState.soc_input_active = false;
+                    bmsState.soc_input_len    = 0;
+                } else if (c == '\b' || c == 0x7F) {
+                    if (bmsState.soc_input_len > 0) {
+                        bmsState.soc_input_len--;
+                        Serial.print(F("\b \b"));
+                    }
+                } else if (c >= '0' && c <= '9') {
+                    if (bmsState.soc_input_len < 3) {
+                        bmsState.soc_input_buf[bmsState.soc_input_len++] = c;
+                        Serial.print(c);
+                    } else {
+                        bmsState.soc_input_active = false;
+                        bmsState.soc_input_len    = 0;
+                        Serial.println(F("\n>>> Invalid SOC (enter 0-100) <<<"));
+                    }
+                } else {
+                    bmsState.soc_input_active = false;
+                    bmsState.soc_input_len    = 0;
+                    Serial.println(F("\n>>> SOC input cancelled <<<"));
+                }
+            } else {
+                if (c == '\r' || c == '\n') {
+                    continue;
+                } else if (c == 'd' || c == 'D') {
+                    bmsState.detail_mode = !bmsState.detail_mode;
+                    Serial.print(F("\n>>> Detail Mode: "));
+                    Serial.println(bmsState.detail_mode ? F("ON <<<") : F("OFF <<<"));
+                } else if (c == 'l' || c == 'L') {
+                    bmsState.serial_log_enabled = !bmsState.serial_log_enabled;
+                    Serial.print(F("\n>>> Periodic Log: "));
+                    Serial.println(bmsState.serial_log_enabled ? F("RESUMED <<<") : F("PAUSED <<<"));
+                } else if (c == 'f' || c == 'F') {
+                    const uint32_t save_ms     = millis();
+                    BmsSocCore::setManualSocPercent(bmsState.soc, soc_cfg, 100U, save_ms);
+                    const bool     flash_saved = BmsSocStorage::save(bmsState.soc, soc_cfg, save_ms);
+                    Serial.print(F("\n>>> SOC calibrated to 100% (Flash "));
+                    Serial.print(flash_saved ? F("SAVED #") : F("SAVE ERR #"));
+                    Serial.print(bmsState.soc.flash_seq);
+                    Serial.println(F(") <<<"));
+                } else if (c == 's' || c == 'S') {
+                    bmsState.soc_input_active   = true;
+                    bmsState.soc_input_len      = 0;
+                    bmsState.soc_input_start_ms = millis();
+                    Serial.print(F("\n>>> Enter SOC (0-100) + Enter (Esc to cancel): "));
+                } else if (c == 'i' || c == 'I') {
+                    printStartupSummary();
+                }
+            }
         }
     }
 
@@ -241,9 +354,39 @@ void loop() {
         }
     }
 
+    // === SOC 估算更新與節流 Data Flash 寫入 ===
+    {
+        const bool     cells_valid   = bmsState.has_valid_poll && bmsState.comm_ok;
+        uint16_t       min_cell_code = 0xFFFFU;
+        uint16_t       max_cell_code = 0U;
+        uint16_t       avg_cell_code = 0U;
+        if (cells_valid) {
+            const bool ow_running    = LtcController::isOpenWireRunning(bmsState);
+            uint32_t   sum_cell_code = 0U;
+            for (uint8_t ic = 0; ic < BmsConfig::TOTAL_IC; ++ic) {
+                for (uint8_t cell = 0; cell < BmsConfig::ACTIVE_CELLS_PER_IC; ++cell) {
+                    const uint16_t code = ow_running
+                                              ? bmsState.open_wire_ctx.saved_codes[ic][cell]
+                                              : bmsState.ic[ic].cells.c_codes[cell];
+                    if (code < min_cell_code) min_cell_code = code;
+                    if (code > max_cell_code) max_cell_code = code;
+                    sum_cell_code += code;
+                }
+            }
+            const uint32_t total_cells = static_cast<uint32_t>(BmsConfig::TOTAL_IC) * BmsConfig::ACTIVE_CELLS_PER_IC;
+            avg_cell_code              = static_cast<uint16_t>(sum_cell_code / total_cells);
+        }
+        const uint32_t soc_now = millis();
+        BmsSocCore::update(bmsState.soc, soc_cfg, cells_valid, min_cell_code, max_cell_code, avg_cell_code, soc_now);
+        if (BmsSocStorageCore::shouldSaveToFlash(bmsState.soc, soc_cfg, soc_now)) {
+            BmsSocStorage::save(bmsState.soc, soc_cfg, soc_now);
+        }
+    }
+
     // === [5] CAN 連線維護與狀態回報 ===
     BmsCan::maintainConnection(bmsState);
     if (bmsState.can_ready) {
+        BmsCan::pollRx(bmsState);
         // 故障邊緣觸發：僅在由正常轉為故障的瞬間立即補發一次 Status Frame
         if (prev_bms_ok && !bmsState.bms_ok) {
             BmsCan::sendStatusFrame(bmsState);
@@ -255,7 +398,8 @@ void loop() {
     }
 
     // === [6] 序列埠診斷報表（僅在 USB Serial 已連線且未暫停時輸出） ===
-    if (bmsState.serial_connected && bmsState.serial_log_enabled && (last_serial_report_ms == 0 || now - last_serial_report_ms >= BmsConfig::SERIAL_REPORT_INTERVAL_MS)) {
+    if (bmsState.serial_connected && bmsState.serial_log_enabled && !bmsState.soc_input_active &&
+        (last_serial_report_ms == 0 || now - last_serial_report_ms >= BmsConfig::SERIAL_REPORT_INTERVAL_MS)) {
         last_serial_report_ms = now;
         BmsLogic::printCycleReport(bmsState);
     }

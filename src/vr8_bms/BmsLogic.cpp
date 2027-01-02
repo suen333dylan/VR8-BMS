@@ -210,7 +210,50 @@ void BmsLogic::printCycleReport(const BmsState& state) {
     Serial.print(state.can_ready ? F("OK  ") : F("FAIL"));
     Serial.print(F(" | "));
     Serial.print(F("Discharge: "));
-    Serial.print(state.discharge_enabled ? F("ON ") : F("OFF"));
+    Serial.println(state.discharge_enabled ? F("ON ") : F("OFF"));
+
+    const SocConfig soc_cfg = BmsConfig::makeSocConfig();
+    Serial.print(F(" SOC: "));
+    if (state.soc.soc_valid) {
+        const uint16_t soc_cp  = BmsSocCore::socCentiPercent(state.soc, soc_cfg);
+        const uint16_t rem_cah = BmsSocCore::remainingCentiAh(state.soc);
+        Serial.print(soc_cp / 100.0f, 1);
+        Serial.print(F("% ("));
+        Serial.print(rem_cah / 100.0f, 2);
+        Serial.print(F(" Ah) ["));
+        Serial.print(state.soc.calibrated ? F("CAL") : F("OCV"));
+        Serial.print(F("]"));
+    } else {
+        Serial.print(F("N/A (0.00 Ah) [N/A]"));
+    }
+    Serial.print(F(" | IVT: "));
+    if (state.soc.ivt_current_online) {
+        const int16_t cur_da  = BmsSocCore::packCurrentDeciA(state.soc);
+        const int16_t abs_da  = (cur_da < 0) ? static_cast<int16_t>(-cur_da) : cur_da;
+        Serial.print((cur_da < 0) ? '-' : '+');
+        Serial.print(abs_da / 10);
+        Serial.print('.');
+        Serial.print(abs_da % 10);
+        Serial.print('A');
+    } else {
+        Serial.print(F("--.-A"));
+    }
+    if (state.soc.ivt_fault) {
+        Serial.print(F(" (FAULT)"));
+    } else if (state.soc.ivt_as_online && state.soc.ivt_current_online) {
+        Serial.print(F(" (OK)"));
+    } else if (!state.soc.ivt_as_online && state.soc.ivt_current_online) {
+        Serial.print(F(" (NO_AS)"));
+    } else if (state.soc.ivt_as_online && !state.soc.ivt_current_online) {
+        Serial.print(F(" (NO_I)"));
+    } else {
+        Serial.print(F(" (OFFLINE)"));
+    }
+    Serial.print(F(" | Flash: #"));
+    Serial.print(state.soc.flash_seq);
+    if (!state.soc.flash_ok && state.soc.has_attempted_save) {
+        Serial.print(F(" ERR"));
+    }
     Serial.println(F("\n------------------------------------------------------------------------------------------"));
 
     Serial.println(F(" IC | V_Min      | V_Max      | T_Min     |   T_Max   | Balance      | OW"));
@@ -413,5 +456,5 @@ void BmsLogic::printCycleReport(const BmsState& state) {
         }
         Serial.println(F("Note: '*' indicates cell is actively balancing."));
     }
-    Serial.println(F("Keys: [l] Pause/Resume Log | [d] Detail Mode | [i] Startup Summary\n"));
+    Serial.println(F("Keys: [l] Pause/Resume Log | [d] Detail Mode | [f] Full 100% | [s] Set SOC | [i] Startup Summary\n"));
 }

@@ -5,7 +5,9 @@ class BmsCan {
   public:
     static bool initialize();
     static void maintainConnection(BmsState& state);
+    static void pollRx(BmsState& state);
     static void sendStatusFrame(BmsState& state);
+    static void sendSocFrame(BmsState& state);
     static void sendAllCan(BmsState& state);
 
   private:
